@@ -996,6 +996,16 @@
                     </div>
                     <div class="segments-list" id="segments-list"></div>
                 </div>
+                <div class="zt-duration" style="margin-top:1.5rem">素材引擎：
+                    <label><input type="radio" name="engine" value="muse" onchange="onEngineChange()"> 🦏 學妹全生成（生圖+生影片，約5～15分鐘）</label>
+                    <label><input type="radio" name="engine" value="ai" checked onchange="onEngineChange()"> ⚡ Cloudflare 快速</label>
+                    <label><input type="radio" name="engine" value="stock" onchange="onEngineChange()"> 📷 原版（照片/Pexels）</label>
+                </div>
+                <div id="muse-invite-row" style="display:flex;gap:.6rem;align-items:center;margin:.4rem 0 .8rem">
+                    <label for="muse-invite" style="font-weight:800;color:#ffd60a">學妹邀請碼</label>
+                    <input type="password" id="muse-invite" autocomplete="off" placeholder="向管理員索取"
+                           style="flex:1;max-width:320px;padding:.5rem .8rem;border:3px solid #000;border-radius:10px;background:#fff8e1;color:#111">
+                </div>
                 <div class="divider"></div>
                 <div class="action-bar">
                     <button class="btn btn-secondary btn-large" onclick="backToStep1()">
@@ -1038,6 +1048,13 @@
                     </div>
                     <div class="log-panel" id="log-panel"></div>
                     <div class="status" id="step3-status" style="display:none"></div>
+                    <div id="muse-preview" style="margin-top:1.5rem;display:none">
+                        <div id="muse-preview-grid" class="media-grid"></div>
+                        <div style="margin-top:1rem;display:flex;gap:.8rem;justify-content:center">
+                            <button class="btn btn-primary btn-large" id="muse-render-btn">確認渲染</button>
+                            <button class="btn btn-secondary btn-large" id="muse-cancel-btn">取消任務</button>
+                        </div>
+                    </div>
                     <div id="download-area" style="margin-top:1.5rem;display:none">
                         <a id="download-link" class="download-btn" download>⬇️ 下載影片</a>
                         <div style="margin-top:1rem">
@@ -1057,6 +1074,15 @@
 
 <script>
   const $ = id => document.getElementById(id);
+  const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  function collectSegments() {
+    const n = (window._segments || []).length;
+    return Array.from({ length: n }, (_, i) => [
+      $(`seg-text-${i}`).value.trim(),
+      $(`seg-query-${i}`).value.trim(),
+    ]);
+  }
   const REPO = 'sorryxx18/daily-video';
 
   const EXAMPLE_TEXTS = {
@@ -1178,10 +1204,10 @@
       div.innerHTML = `
         <div class="script-index">${i+1}</div>
         <div class="script-content">
-          <textarea id="seg-text-${i}" rows="3">${seg[0]}</textarea>
+          <textarea id="seg-text-${i}" rows="3">${escapeHtml(seg[0])}</textarea>
           <div class="segment-query">
             <div class="query-label">畫面關鍵字（AI 插圖參考）</div>
-            <input type="text" id="seg-query-${i}" value="${seg[1]}">
+            <input type="text" id="seg-query-${i}" value="${escapeHtml(seg[1])}">
           </div>
           <div class="script-meta" id="seg-meta-${i}">
             <span class="meta-tag unmatched"><i class="fas fa-image"></i> 將由 AI 生成插圖</span>
@@ -1290,10 +1316,7 @@
   async function assignPhotos() {
     if (!window._uploadedPhotos.length) return;
     const workerUrl = getWorkerUrl();
-    const segments = Array.from({ length: 5 }, (_, i) => [
-      $(`seg-text-${i}`).value.trim(),
-      $(`seg-query-${i}`).value.trim(),
-    ]);
+    const segments = collectSegments();
 
     $('assign-btn').disabled = true;
     let assignSecs = 0;
@@ -1329,7 +1352,7 @@
   }
 
   function updateSegmentPhotoSlots() {
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < (window._segments || []).length; i++) {
       const slot = $(`seg-photo-${i}`);
       const card = $(`script-card-${i}`);
       const meta = $(`seg-meta-${i}`);
@@ -1357,16 +1380,14 @@
   async function renderVideo() {
     const workerUrl = getWorkerUrl();
     const category = window._category;
-    const segments = Array.from({ length: 5 }, (_, i) => [
-      $(`seg-text-${i}`).value.trim(),
-      $(`seg-query-${i}`).value.trim(),
-    ]);
+    const segments = collectSegments();
 
-    if (segments.some(s => !s[0] || !s[1])) {
+    if (!segments.length || segments.some(s => !s[0] || !s[1])) {
       return showStatus('step2-status', '每個段落的文字和搜尋詞都必須填寫。', 'error');
     }
 
     $('render-btn').disabled = true;
+    if (selectedEngine() === 'muse') return submitMuseJob(segments, category);
     showStatus('step2-status', '正在上傳照片並觸發渲染...', 'info');
 
     // Build photos from AI assignments
@@ -1386,6 +1407,7 @@
         body: JSON.stringify({
           segments_json: JSON.stringify(segments),
           category,
+          bg_mode: selectedEngine() === 'stock' ? 'stock' : 'ai',
           photos: photos.length > 0 ? photos : undefined,
         }),
       });
@@ -1416,7 +1438,7 @@
     const cls = type === 'success' ? 'log-success' : type === 'error' ? 'log-err' : 'log-info';
     const entry = document.createElement('div');
     entry.className = 'log-entry';
-    entry.innerHTML = `<span class="log-time">${time}</span><span class="${cls}">${icon}</span> ${msg}`;
+    entry.innerHTML = `<span class="log-time">${time}</span><span class="${cls}">${icon}</span> ${escapeHtml(msg)}`;
     panel.appendChild(entry);
     panel.scrollTop = panel.scrollHeight;
   }
@@ -1583,7 +1605,7 @@
         const label = asset ? asset.name : rel.name;
         return `<div class="video-item">
           <div class="video-item-info">
-            <span class="video-item-name">${rel.name}</span>
+            <span class="video-item-name">${escapeHtml(rel.name)}</span>
             <span class="video-item-date">${date}</span>
           </div>
           <a href="${href}" class="${'video-item-dl'}" ${dlAttr}>下載${sizeTxt}</a>
@@ -1592,6 +1614,176 @@
     } catch {
       list.innerHTML = '<span style="color:var(--text-muted);font-size:14px">載入失敗</span>';
     }
+  }
+
+  // ── 學妹全生成佇列 ─────────────────────────────────────────────────────────
+  const MUSE_SOURCE_LABELS = {
+    muse_clip: '🦏 學妹影片', muse_image: '🦏 學妹圖',
+    flux: '🎨 Cloudflare', original_photo: '📷 原版照片', original_pexels: '🎞 原版素材',
+  };
+  let musePollTimer = null;
+
+  function selectedEngine() {
+    return document.querySelector('input[name="engine"]:checked')?.value || 'ai';
+  }
+
+  function onEngineChange() {
+    const isMuse = selectedEngine() === 'muse';
+    $('muse-invite-row').style.display = isMuse ? 'flex' : 'none';
+    if (isMuse) $('muse-invite').value = localStorage.getItem('muse_invite') || '';
+  }
+
+  async function submitMuseJob(segments, category) {
+    const invite = $('muse-invite').value.trim();
+    if (!invite) {
+      showStatus('step2-status', '學妹全生成需要邀請碼，請先輸入。', 'error');
+      $('render-btn').disabled = false;
+      return;
+    }
+    localStorage.setItem('muse_invite', invite);
+    showStatus('step2-status', '正在把任務交給學妹...', 'info');
+    try {
+      const res = await fetch(getWorkerUrl() + '/muse/jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Invite-Code': invite },
+        body: JSON.stringify({
+          category, segments,
+          duration: Number(($('video-duration') || {}).value || 60),
+          auto_render: false,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showStatus('step2-status', `學妹任務建立失敗：${escapeHtml(data.error || res.status)}`, 'error');
+        $('render-btn').disabled = false;
+        return;
+      }
+      localStorage.setItem('muse_job', JSON.stringify({ id: data.job_id, token: data.job_token }));
+      setStep(3);
+      $('render-title').textContent = '🦏 學妹全生成中...';
+      addLog(`任務已排隊（第 ${data.queue_position} 位），${data.eta_hint || ''}`, 'success');
+      pollMuseJob(data.job_id, data.job_token);
+    } catch (e) {
+      showStatus('step2-status', `連線失敗：${escapeHtml(e.message)}`, 'error');
+      $('render-btn').disabled = false;
+    }
+  }
+
+  async function museFetch(path, token, options = {}) {
+    const res = await fetch(getWorkerUrl() + path, {
+      ...options,
+      headers: { 'X-Job-Token': token, ...(options.headers || {}) },
+    });
+    return res;
+  }
+
+  function pollMuseJob(jobId, token) {
+    clearInterval(musePollTimer);
+    const tick = async () => {
+      try {
+        const res = await museFetch(`/muse/jobs/${jobId}/status`, token);
+        const st = await res.json();
+        if (!res.ok) throw new Error(st.error || res.status);
+        updateMuseProgress(st);
+        if (st.status === 'assets_ready') {
+          clearInterval(musePollTimer);
+          await showMusePreview(jobId, token, st);
+        } else if (st.status === 'rendering' || st.status === 'fallback') {
+          clearInterval(musePollTimer);
+          if (st.status === 'fallback') {
+            addLog(`學妹忙碌（${st.fallback_reason || '降級'}），已改用 Cloudflare／原版逐段補齊`, 'error');
+          }
+          $('render-title').textContent = '正在渲染中...';
+          if (st.render_trigger_time) pollRun(st.render_trigger_time);
+        } else if (['cancelled', 'expired', 'failed'].includes(st.status)) {
+          clearInterval(musePollTimer);
+          showStatus('step3-status', `學妹任務已${st.status === 'cancelled' ? '取消' : '結束'}，可重新製作或改用快速模式。`, 'error');
+          $('step3-status').style.display = 'block';
+          localStorage.removeItem('muse_job');
+        }
+      } catch (e) {
+        addLog(`查詢學妹進度失敗，稍後重試：${e.message}`, 'error');
+      }
+    };
+    tick();
+    musePollTimer = setInterval(tick, 10000);
+  }
+
+  function updateMuseProgress(st) {
+    const total = st.total || 0;
+    const done = (st.progress_images || 0) + (st.progress_clips || 0);
+    const pct = total ? Math.round((done / (total * 2)) * 100) : 0;
+    const fill = $('progress-fill');
+    fill.classList.remove('indeterminate');
+    fill.style.width = Math.max(2, pct) + '%';
+    $('stat-segments').textContent = `${done}/${total * 2}`;
+    $('stat-segments').nextElementSibling.textContent = '圖+片段';
+    const phase = {
+      queued: `排隊中（第 ${st.queue_position || '?'} 位）`,
+      claimed: '學妹已接單，準備生圖',
+      generating: `學妹生成中：圖 ${st.progress_images}/${total}、影片 ${st.progress_clips}/${total}`,
+      assets_ready: '學妹完成，請預覽確認',
+    }[st.status];
+    if (phase) $('render-title').textContent = '🦏 ' + phase;
+  }
+
+  async function showMusePreview(jobId, token, st) {
+    $('render-title').textContent = '🦏 學妹完成，請預覽確認';
+    const panel = $('muse-preview');
+    panel.style.display = 'block';
+    const grid = $('muse-preview-grid');
+    grid.innerHTML = '';
+    const ready = new Set(st.assets_ready || []);
+    for (let i = 0; i < st.total; i++) {
+      const card = document.createElement('div');
+      card.className = 'media-item';
+      const label = MUSE_SOURCE_LABELS[(st.sources || [])[i]] || '素材';
+      card.innerHTML = `<span class="media-tag user">段 ${i + 1}・${escapeHtml(label)}</span>`;
+      try {
+        const type = ready.has(`${i}:clip`) ? 'clip' : 'image';
+        const res = await museFetch(`/muse/jobs/${jobId}/assets/${i}?type=${type}`, token);
+        if (res.ok) {
+          const url = URL.createObjectURL(await res.blob());
+          const media = document.createElement(type === 'clip' ? 'video' : 'img');
+          media.src = url;
+          if (type === 'clip') { media.muted = true; media.loop = true; media.autoplay = true; media.playsInline = true; }
+          media.style.cssText = 'width:100%;height:100%;object-fit:cover';
+          card.prepend(media);
+        }
+      } catch { /* 預覽失敗不擋渲染 */ }
+      grid.appendChild(card);
+    }
+    $('muse-render-btn').onclick = async () => {
+      $('muse-render-btn').disabled = true;
+      try {
+        const res = await museFetch(`/muse/jobs/${jobId}/render`, token, { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || res.status);
+        panel.style.display = 'none';
+        $('render-title').textContent = '正在渲染中...';
+        addLog('已確認，開始渲染', 'success');
+        pollRun(data.render_trigger_time);
+      } catch (e) {
+        showStatus('step3-status', `觸發渲染失敗：${escapeHtml(e.message)}`, 'error');
+        $('step3-status').style.display = 'block';
+        $('muse-render-btn').disabled = false;
+      }
+    };
+    $('muse-cancel-btn').onclick = async () => {
+      await museFetch(`/muse/jobs/${jobId}/cancel`, token, { method: 'POST' }).catch(() => {});
+      localStorage.removeItem('muse_job');
+      reset();
+    };
+  }
+
+  function resumeMuseJob() {
+    try {
+      const saved = JSON.parse(localStorage.getItem('muse_job') || 'null');
+      if (!saved?.id || !saved?.token) return;
+      setStep(3);
+      $('render-title').textContent = '🦏 回復學妹任務進度...';
+      pollMuseJob(saved.id, saved.token);
+    } catch { localStorage.removeItem('muse_job'); }
   }
 
   function initUploadDropzone() {
@@ -1624,6 +1816,8 @@
 
   initUploadDropzone();
   loadRecentVideos();
+  onEngineChange();
+  resumeMuseJob();
 </script>
     <div style="max-width:1100px;margin:0 auto;padding:0 1rem">
       <div class="zt-strip"><img src="ui/strip.jpg" alt="犀牛宣導漫畫"></div>

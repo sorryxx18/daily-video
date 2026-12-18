@@ -1,0 +1,37 @@
+# daily-video Worker — 學妹全生成佇列版
+# 部署步驟見 README-DEPLOY.md。database_id 需換成你建立 D1 後的值。
+name = "daily-video-trigger"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+# kill switch：0 = 不收學妹任務（前端會顯示未開放），1 = 開啟
+MUSE_ENABLED = "1"
+# 每日學妹任務上限（Asia/Taipei 日期），建議先 1，穩定後 3
+MUSE_DAILY_CAP = "1"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "daily-video-muse"
+database_id = "6ef9e60a-467a-4f93-b9c9-6dc5c33ad6d4"
+migrations_dir = "migrations"
+
+# 學妹資產存 Workers KV（免綁卡，7 天自動刪）。日後若啟用 R2，取消下面三行註解即改用 R2。
+[[kv_namespaces]]
+binding = "MUSE_KV"
+id = "c8d6dca23f04487385f9bf6c357ba3b4"
+
+# [[r2_buckets]]
+# binding = "ASSETS"
+# bucket_name = "daily-video-muse-assets"
+
+# 免費方案每帳號 5 個 cron 已用滿：逾時降級與舊照片清理改由 worker.js lazyTick() 在請求時執行。
+# 日後有名額可恢復：
+# [triggers]
+# crons = ["*/5 * * * *"]
+
+# Secrets（用 wrangler secret put 設定，不要寫進這個檔案）：
+#   GITHUB_PAT / GEMINI_API_KEY / PEXELS_API_KEY（既有）
+#   MUSE_AGENT_SECRET（學妹 agent 領任務/上傳用）
+#   MUSE_INVITE_CODE（同事建任務用邀請碼）
+#   RENDER_FETCH_SECRET（GitHub Actions 從 R2 下載學妹資產用；GitHub repo secrets 也要設同一個值）

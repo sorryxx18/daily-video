@@ -13,10 +13,30 @@ on:
         default: '📹 每日快報'
         type: string
       bg_mode:
-        description: '背景：ai（AI 插圖，預設）或 stock（素材庫影片）'
+        description: '背景：muse（學妹全生成→FLUX→原版）/ ai（Cloudflare FLUX）/ stock（原版素材）'
         required: false
         default: 'ai'
         type: string
+      asset_prefix:
+        description: 'public/ 下 run-scoped 資產前綴（muse_xxxxxxxx_ 或 user_xxxxxxxx_）'
+        required: false
+        default: ''
+        type: string
+      sources_json:
+        description: '每段預期來源 JSON 陣列（muse_clip/muse_image/flux/original）'
+        required: false
+        default: '[]'
+        type: string
+      muse_job_id:
+        description: '學妹任務 ID（有值才從 Worker 下載 R2 資產）'
+        required: false
+        default: ''
+        type: string
+
+# 同時只跑一支渲染，避免資產與 Release 互相踩；排隊不取消
+concurrency:
+  group: render-video
+  cancel-in-progress: false
 
 jobs:
   render:
@@ -27,6 +47,31 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Fetch Muse assets from R2 (via Worker)
+        if: ${{ inputs.muse_job_id != '' }}
+        env:
+          WORKER_URL: ${{ vars.WORKER_URL }}
+          RENDER_FETCH_SECRET: ${{ secrets.RENDER_FETCH_SECRET }}
+          JOB_ID: ${{ inputs.muse_job_id }}
+        run: |
+          set -uo pipefail
+          if [ -z "$WORKER_URL" ] || [ -z "$RENDER_FETCH_SECRET" ]; then
+            echo "::warning::WORKER_URL 或 RENDER_FETCH_SECRET 未設定，略過學妹資產（改走 FLUX/原版）"; exit 0
+          fi
+          if ! [[ "$JOB_ID" =~ ^[A-Za-z0-9-]{8,64}$ ]]; then echo "::warning::muse_job_id 格式不對，略過"; exit 0; fi
+          AUTH="Authorization: Bearer $RENDER_FETCH_SECRET"
+          if ! list=$(curl -fsS --retry 2 -H "$AUTH" "$WORKER_URL/muse/render-assets/$JOB_ID"); then
+            echo "::warning::取學妹資產清單失敗，略過"; exit 0
+          fi
+          prefix=$(jq -r '.prefix' <<<"$list")
+          if ! [[ "$prefix" =~ ^muse_[A-Za-z0-9-]{8}_$ ]]; then echo "::warning::prefix 格式不對，略過"; exit 0; fi
+          jq -r '.files[] | "\(.index) \(.type) \(.ext)"' <<<"$list" | while read -r i t e; do
+            [[ "$i" =~ ^[0-9]{1,2}$ && "$t" =~ ^(image|clip)$ && "$e" =~ ^(jpg|png|webp|mp4)$ ]] || continue
+            out="public/${prefix}$(printf %02d "$i").$e"
+            curl -fsS --retry 2 -H "$AUTH" -o "$out" "$WORKER_URL/muse/render-assets/$JOB_ID/$i?type=$t" \
+              && echo "✅ $out" || echo "::warning::下載失敗 $out（該段改走 FLUX/原版）"
+          done
 
       - name: Restore used video IDs cache
         uses: actions/cache@v4
@@ -61,6 +106,8 @@ jobs:
           CATEGORY: ${{ inputs.category }}
           JAMENDO_CLIENT_ID: ${{ secrets.JAMENDO_CLIENT_ID }}
           BG_MODE: ${{ inputs.bg_mode || 'ai' }}
+          ASSET_PREFIX: ${{ inputs.asset_prefix }}
+          SOURCES_JSON: ${{ inputs.sources_json }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           CF_AI_TOKEN: ${{ secrets.CF_AI_TOKEN }}
           CF_AI_ACCOUNT: ${{ secrets.CF_AI_ACCOUNT }}

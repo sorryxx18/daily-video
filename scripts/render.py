@@ -158,7 +158,8 @@ def check_image(raw_path: str, text: str, checks: list[str]) -> tuple[bool, list
 判定原則（寬鬆）：只有以下情況才算不合格——
 1. 關鍵動作畫成相反的做法，或畫出危險示範（例如潑水滅油火、往上逃、開門讓煙進來）；
 2. 畫面有可讀的文字或數字（犀牛頭盔上的 ZTEAM 除外）；
-3. 有受傷、流血、昏倒的人。
+3. 有受傷、流血、昏倒的人；
+4. 動作的「結果」沒畫出來：旁白說關掉、熄滅、關上、蓋上的東西，在圖裡仍是開著或還在燒（例如說關瓦斯但爐火還亮著、說關門但門是開的）。
 細節不完美（姿勢、角度、手套、背景物品）一律算合格。
 只輸出 JSON：{{"pass": true/false, "problems": ["用中文寫不合格的原因"]}}"""
     d = ai_json(ask, raw_path)
@@ -215,11 +216,63 @@ def generate_ai_image(text: str, hint: str, out_path: str, tries: int = 2) -> bo
         fixes = problems
     if not ok_any:
         return False
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-filter_complex",
-                    "[0]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=30:2,eq=brightness=-0.15[bg];"
-                    "[0]scale=1080:-2[fg];[bg][fg]overlay=0:(H-h)/2-180",
-                    "-frames:v", "1", "-q:v", "2", out_path], check=True)
-    return True
+    return compose_still(raw, out_path)
+
+
+def compose_still(raw_path: str, out_path: str) -> bool:
+    """把任意靜態圖合成 1080x1920（模糊背景＋原圖置中偏上）。壞檔回 False。"""
+    try:
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", raw_path, "-filter_complex",
+                        "[0]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=30:2,eq=brightness=-0.15[bg];"
+                        "[0]scale=1080:-2[fg];[bg][fg]overlay=0:(H-h)/2-180",
+                        "-frames:v", "1", "-q:v", "2", out_path], check=True, capture_output=True)
+        return True
+    except Exception as e:
+        print(f"          ⚠️ 靜態圖合成失敗 {raw_path}: {e!r}")
+        return False
+
+
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+ASSET_PREFIX = os.environ.get("ASSET_PREFIX", "").strip()
+BG_MODE = os.environ.get("BG_MODE", "ai").strip() or "ai"
+
+
+def find_prefixed_asset(index: int, exts: set) -> str | None:
+    """在 public/ 找 run-scoped 資產 {ASSET_PREFIX}{index:02d}.<ext>。"""
+    if not ASSET_PREFIX:
+        return None
+    for path in sorted(glob.glob(str(PUBLIC_DIR / f"{ASSET_PREFIX}{index:02d}.*"))):
+        if os.path.splitext(path)[1].lower() in exts:
+            return path
+    return None
+
+
+def find_user_photo(index: int) -> str | None:
+    # 只認這一次上傳的照片（run-scoped 前綴）；不再讀舊版 user_bg_NN，避免撿到別人上次留下的照片
+    if ASSET_PREFIX.startswith("user_"):
+        return find_prefixed_asset(index, IMAGE_EXTS)
+    return None
+
+
+def normalize_clip(src: str, out_path: str, duration: float) -> bool:
+    """學妹片段正規化：靜音、循環補滿段落時長、720x1280、30fps。壞檔回 False。"""
+    try:
+        probe = subprocess.run(
+            ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", src],
+            capture_output=True, text=True, check=True)
+        if float(json.loads(probe.stdout)["format"]["duration"]) <= 0:
+            return False
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-stream_loop", "-1", "-i", src,
+             "-t", f"{duration:.3f}", "-an",
+             "-vf", "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,fps=30",
+             "-c:v", "libx264", "-preset", "fast", "-crf", "23", "-pix_fmt", "yuv420p",
+             out_path],
+            check=True, capture_output=True)
+        return True
+    except Exception as e:
+        print(f"          ⚠️ 片段正規化失敗 {src}: {e!r}")
+        return False
 
 
 async def main() -> None:
@@ -228,7 +281,9 @@ async def main() -> None:
     audio_paths = []
     bg_names = []
     subtitles = []
+    source_manifest = []
     current_time = 0.0
+    print(f"🎛 BG_MODE={BG_MODE} ASSET_PREFIX={ASSET_PREFIX or '(none)'}")
 
     for i, (text, query) in enumerate(SEGMENTS):
         print(f"[{i+1}/{len(SEGMENTS)}] TTS: {text[:30]}...")
@@ -243,22 +298,38 @@ async def main() -> None:
         })
         current_time += duration
 
-        user_photos = glob.glob(str(PUBLIC_DIR / f"user_bg_{i:02d}.*"))
-        image_exts = {'.jpg', '.jpeg', '.png', '.webp'}
-        user_photo = next((p for p in user_photos if os.path.splitext(p)[1].lower() in image_exts), None)
-        if user_photo:
-            bg_ext = os.path.splitext(user_photo)[1].lower()
-            bg_name = f"user_bg_{i:02d}{bg_ext}"
-            print(f"          📷 使用用戶照片: {bg_name}")
-        elif os.environ.get("BG_MODE") == "ai" and generate_ai_image(text, query, str(PUBLIC_DIR / f"ai_bg_{i:02d}.jpg")):
-            bg_name = f"ai_bg_{i:02d}.jpg"
-            print(f"          🎨 AI 插圖: {bg_name}")
-        else:
-            print(f"          Pexels [{query[:40]}]...")
-            bg_tmp = str(TMP / f"bg_{i:02d}.mp4")
-            download_pexels_video(query, bg_tmp)
-            bg_name = f"bg_{i:02d}.mp4"
-            shutil.copy(bg_tmp, PUBLIC_DIR / bg_name)
+        # 逐段優先序：學妹片段 → 學妹圖 → Cloudflare FLUX → 原版（使用者照片/Pexels）
+        bg_name = None
+        source = None
+        if BG_MODE == "muse":
+            clip = find_prefixed_asset(i, {".mp4"})
+            if clip and normalize_clip(clip, str(PUBLIC_DIR / f"muse_clip_{i:02d}.mp4"), duration):
+                bg_name, source = f"muse_clip_{i:02d}.mp4", "muse_clip"
+                print(f"          🦏 學妹影片片段: {os.path.basename(clip)}")
+            if bg_name is None:
+                still = find_prefixed_asset(i, IMAGE_EXTS)
+                if still and compose_still(still, str(PUBLIC_DIR / f"muse_img_{i:02d}.jpg")):
+                    bg_name, source = f"muse_img_{i:02d}.jpg", "muse_image"
+                    print(f"          🦏 學妹驗收圖: {os.path.basename(still)}")
+            if bg_name is None and generate_ai_image(text, query, str(PUBLIC_DIR / f"ai_bg_{i:02d}.jpg")):
+                bg_name, source = f"ai_bg_{i:02d}.jpg", "flux"
+                print("          🎨 Cloudflare FLUX 插圖（學妹降級）")
+        if bg_name is None:
+            user_photo = find_user_photo(i)
+            if user_photo:
+                bg_name = os.path.basename(user_photo)
+                source = "original_photo"
+                print(f"          📷 使用用戶照片: {bg_name}")
+            elif BG_MODE == "ai" and generate_ai_image(text, query, str(PUBLIC_DIR / f"ai_bg_{i:02d}.jpg")):
+                bg_name, source = f"ai_bg_{i:02d}.jpg", "flux"
+                print("          🎨 AI 插圖")
+            else:
+                print(f"          Pexels [{query[:40]}]...")
+                bg_tmp = str(TMP / f"bg_{i:02d}.mp4")
+                download_pexels_video(query, bg_tmp)
+                bg_name, source = f"bg_{i:02d}.mp4", "original_pexels"
+                shutil.copy(bg_tmp, PUBLIC_DIR / bg_name)
+        source_manifest.append({"index": i, "source": source, "file": bg_name})
         bg_names.append(bg_name)
         print(f"          ✓ {duration:.1f}s  累計: {current_time:.1f}s")
 
@@ -283,6 +354,10 @@ async def main() -> None:
     if has_bgm:
         props["bgMusicSrc"] = "bgm.mp3"
         props["bgMusicVolume"] = 0.15
+
+    print("🧾 段落來源 manifest:", json.dumps(source_manifest, ensure_ascii=False))
+    (OUTPUT_DIR / "sources.json").write_text(
+        json.dumps(source_manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 
     print(f"🎬 Remotion 渲染中... (總時長 {current_time:.1f}s)")
     subprocess.run(
