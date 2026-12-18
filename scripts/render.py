@@ -60,31 +60,65 @@ def concat_audio(audio_paths: list, output_path: str) -> None:
 AI_STYLE = ("bold comic illustration, bright saturated colors, clean thick outlines, "
             "friendly cartoon characters, simple background, completely wordless image")
 RULES_PATH = SCRIPT_DIR / "scripts" / "image_rules.md"
-GEMINI_MODELS = ["gemini-3.5-flash", "gemini-3-flash-preview"]
+GEMINI_MODELS_LITE = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+CHAT_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct"  # text + vision, on the Daily Video account
 
 
-def gemini_json(parts: list) -> dict | None:
-    """Ask Gemini for a JSON answer; returns None (and logs why) when every model fails."""
-    import requests
+def ai_json(text: str, image_path: str | None = None) -> dict | None:
+    """Ask Workers AI for a JSON answer; returns None (and logs why) on failure."""
+    import base64, re, requests
+    token, account = os.environ.get("CF_AI_TOKEN"), os.environ.get("CF_AI_ACCOUNT")
     key = os.environ.get("GEMINI_API_KEY")
-    if not key:
-        print("          ⚠️ 缺 GEMINI_API_KEY，略過嚴格圖指令／檢查")
+    if key:  # Gemini lite first (better at following rules); Workers AI as fallback
+        parts: list = [{"text": text}]
+        if image_path:
+            parts.insert(0, {"inline_data": {"mime_type": "image/jpeg",
+                                             "data": base64.b64encode(open(image_path, "rb").read()).decode()}})
+        for gm in GEMINI_MODELS_LITE:
+            try:
+                r = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{gm}:generateContent?key={key}",
+                    json={"contents": [{"parts": parts}],
+                          "generationConfig": {"responseMimeType": "application/json", "temperature": 0.3}},
+                    timeout=120)
+                d = r.json()
+                if r.status_code == 200:
+                    out = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"])
+                    m = re.search(r"\{.*\}", out, re.S)
+                    if m:
+                        return json.loads(m.group(0))
+                print(f"          ⚠️ Gemini {gm} {r.status_code}: {str(d)[:160]}")
+            except Exception as e:
+                print(f"          ⚠️ Gemini {gm} 例外：{e!r}")
+        print("          ↪ 改用 Workers AI")
+    if not token or not account:
+        print("          ⚠️ 缺 CF_AI_TOKEN/CF_AI_ACCOUNT，略過嚴格圖指令／檢查")
         return None
-    for model in GEMINI_MODELS:
-        try:
-            r = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}",
-                json={"contents": [{"parts": parts}],
-                      "generationConfig": {"responseMimeType": "application/json", "temperature": 0.4}},
-                timeout=120)
-            d = r.json()
-            if r.status_code != 200:
-                print(f"          ⚠️ Gemini {model} {r.status_code}: {str(d)[:200]}")
-                continue
-            return json.loads(d["candidates"][0]["content"]["parts"][0]["text"])
-        except Exception as e:
-            print(f"          ⚠️ Gemini {model} 例外：{e!r}")
-    return None
+    content: list = [{"type": "text", "text": text}]
+    if image_path:
+        b64 = base64.b64encode(open(image_path, "rb").read()).decode()
+        content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+    try:
+        r = requests.post(
+            f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{CHAT_MODEL}",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"messages": [{"role": "user", "content": content}], "max_tokens": 700, "temperature": 0.3},
+            timeout=120)
+        d = r.json()
+        if not d.get("success"):
+            print(f"          ⚠️ Workers AI 文字模型失敗：{d.get('errors')}")
+            return None
+        res = d.get("result") or {}
+        out = res.get("response") if isinstance(res.get("response"), str) else \
+            ((res.get("choices") or [{}])[0].get("message") or {}).get("content", "")
+        m = re.search(r"\{.*\}", out or "", re.S)
+        if not m:
+            print(f"          ⚠️ 回覆不是 JSON：{(out or '')[:200]}")
+            return None
+        return json.loads(m.group(0))
+    except Exception as e:
+        print(f"          ⚠️ Workers AI 文字模型例外：{e!r}")
+        return None
 
 
 def write_image_prompt(text: str, hint: str, fixes: list[str]) -> tuple[str, list[str]]:
@@ -96,8 +130,11 @@ def write_image_prompt(text: str, hint: str, fixes: list[str]) -> tuple[str, lis
 
 寫指令的技巧：
 - FLUX 看不懂否定句，不可以寫 no / not / without / avoid / don't；要用正面描述畫面「有什麼」，例如往下逃要寫 "people walking DOWN a descending staircase, heads lower than feet, next flight of stairs visible below them, high camera angle looking down"。
-- 只描述一個場景、一個動作，具體寫出人物位置、門的開關、煙的位置、鏡頭角度。
-- 60～90 個英文單字。
+- 旁白常有好幾個動作，但生圖模型一張只畫得好「一個」：從旁白挑最關鍵、最好畫的一個動作來畫（例如關門避難那段只畫「手把濕毛巾塞進關著的門下方縫隙」的特寫），其他動作交給字幕。
+- 構圖要簡單：特寫或中景、一個人、少量物件；具體寫出人物位置、門的開關、煙的位置、鏡頭角度。
+- 驗收問題只檢查你挑的那個動作畫對沒有，不要要求畫出旁白裡沒挑的動作。
+- 60～100 個英文單字，用完整句子描述（例如 "On the wooden floor, a rolled-up wet towel lies along the entire bottom edge of the closed door"）。
+- 只有旁白真的需要時才寫煙；寫到煙時一定要寫清楚煙在哪裡、被什麼擋住。
 - 驗收問題 3～5 題，都是「看圖回答是／否，答『是』才合格」的英文問題，其中一定要有 "Is the image completely free of any letters, words, or numbers?"。
 
 旁白：{text}
@@ -105,22 +142,20 @@ def write_image_prompt(text: str, hint: str, fixes: list[str]) -> tuple[str, lis
 {"上一張圖被退件的原因（這次要針對修正）：" + "；".join(fixes) if fixes else ""}
 
 只輸出 JSON：{{"prompt": "...", "checks": ["...", "..."]}}"""
-    d = gemini_json([{"text": ask}])
+    d = ai_json(ask)
     if not d or not d.get("prompt"):
         return hint, []
     return d["prompt"], list(d.get("checks") or [])
 
 
 def check_image(raw_path: str, text: str, checks: list[str]) -> tuple[bool, list[str]]:
-    import base64
-    b64 = base64.b64encode(open(raw_path, "rb").read()).decode()
     qs = "\n".join(f"{i+1}. {q}" for i, q in enumerate(checks))
     ask = f"""這是一張消防宣導插圖，旁白是：「{text}」。
 請嚴格逐題看圖回答（看不清楚就算『否』）：
 {qs}
 另外：畫面是否正確示範旁白中的安全做法、沒有畫出相反或危險的做法？
 只輸出 JSON：{{"pass": true/false, "problems": ["用中文寫每個不合格的具體問題"]}}"""
-    d = gemini_json([{"inline_data": {"mime_type": "image/jpeg", "data": b64}}, {"text": ask}])
+    d = ai_json(ask, raw_path)
     if d is None:
         return True, ["（無法自動檢查）"]
     return bool(d.get("pass")), list(d.get("problems") or [])
@@ -133,10 +168,12 @@ def flux_image(prompt: str, raw_path: str) -> bool:
         print("          ⚠️ 缺 CF_AI_TOKEN/CF_AI_ACCOUNT")
         return False
     try:
+        # FLUX.2 klein 4b: follows spatial instructions far better than schnell, ~104 neurons per 1024px image
         r = requests.post(
-            f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/@cf/black-forest-labs/flux-1-schnell",
+            f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/@cf/black-forest-labs/flux-2-klein-4b",
             headers={"Authorization": f"Bearer {token}"},
-            json={"prompt": f"{prompt}, {AI_STYLE}", "steps": 8}, timeout=120)
+            files={"prompt": (None, f"{prompt}, {AI_STYLE}"), "width": (None, "1024"), "height": (None, "1024")},
+            timeout=120)
         d = r.json()
         img = (d.get("result") or {}).get("image")
         if not d.get("success") or not img:
