@@ -13,9 +13,9 @@ on:
         default: '📹 每日快報'
         type: string
       bg_mode:
-        description: '背景：stock（素材庫影片）或 ai（AI 插圖）'
+        description: '背景：ai（AI 插圖，預設）或 stock（素材庫影片）'
         required: false
-        default: 'stock'
+        default: 'ai'
         type: string
 
 jobs:
@@ -60,7 +60,7 @@ jobs:
           SEGMENTS_JSON: ${{ inputs.segments_json }}
           CATEGORY: ${{ inputs.category }}
           JAMENDO_CLIENT_ID: ${{ secrets.JAMENDO_CLIENT_ID }}
-          BG_MODE: ${{ inputs.bg_mode }}
+          BG_MODE: ${{ inputs.bg_mode || 'ai' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           CF_AI_TOKEN: ${{ secrets.CF_AI_TOKEN }}
           CF_AI_ACCOUNT: ${{ secrets.CF_AI_ACCOUNT }}

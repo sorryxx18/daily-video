@@ -968,7 +968,7 @@
                     <i class="fas fa-cloud-arrow-up"></i>
                     <h3>拖曳照片到這裡，或點擊上傳</h3>
                     <p>支援 JPG、PNG、WebP 格式，可多選批量上傳</p>
-                    <div class="upload-hint">未配對的段落將自動使用 Pexels 免費素材</div>
+                    <div class="upload-hint">沒放照片的段落會由 AI 畫犀牛風插圖</div>
                 </div>
                 <input type="file" id="batch-photo-input" accept="image/*" multiple style="display:none" onchange="handleBatchUpload(this)">
                 <div id="photo-grid" class="media-grid hidden"></div>
@@ -1008,7 +1008,7 @@
                         <div class="render-center"><i class="fas fa-film"></i></div>
                     </div>
                     <h3 id="render-title">正在渲染中...</h3>
-                    <p>GitHub Actions 已啟動，正在處理您的影片</p>
+                    <p>犀牛插圖版：每段 AI 生圖並自動檢查，可以先關掉畫面，回來再看進度</p>
                     <div class="progress-bar">
                         <div class="progress-fill indeterminate" id="progress-fill"></div>
                     </div>
@@ -1170,11 +1170,11 @@
         <div class="script-content">
           <textarea id="seg-text-${i}" rows="3">${seg[0]}</textarea>
           <div class="segment-query">
-            <div class="query-label">Pexels 搜尋詞</div>
+            <div class="query-label">畫面關鍵字（AI 插圖參考）</div>
             <input type="text" id="seg-query-${i}" value="${seg[1]}">
           </div>
           <div class="script-meta" id="seg-meta-${i}">
-            <span class="meta-tag unmatched"><i class="fas fa-image"></i> 將使用 Pexels 素材</span>
+            <span class="meta-tag unmatched"><i class="fas fa-image"></i> 將由 AI 生成插圖</span>
           </div>
         </div>
         <div class="script-thumbnail skeleton" id="seg-photo-${i}"></div>`;
@@ -1333,7 +1333,7 @@
       } else {
         slot.innerHTML = '';
         if (card) { card.classList.remove('matched'); card.classList.add('unmatched'); }
-        if (meta) meta.innerHTML = `<span class="meta-tag unmatched"><i class="fas fa-image"></i> 將使用 Pexels 素材</span>`;
+        if (meta) meta.innerHTML = `<span class="meta-tag unmatched"><i class="fas fa-image"></i> 將由 AI 生成插圖</span>`;
       }
     }
   }
@@ -1418,23 +1418,25 @@
 
   // ── Step 3: poll ───────────────────────────────────────────────────────────
   async function pollRun(triggerTime) {
-    let runId = null, attempts = 0, elapsed = 0, runUrl = '';
+    // Progress comes from the job's step list (public API, no login). Elapsed time is computed from
+    // the clock, not counted by a timer, because phones pause timers while the page is in the background.
+    const startedAt = Date.now();
+    let runId = null, attempts = 0, runUrl = '', done = false, phase = '等待 GitHub 派機器...', pct = 2;
+    const fill = $('progress-fill');
+    fill.classList.remove('indeterminate');
+    const paint = () => {
+      updateStatTime(Math.round((Date.now() - startedAt) / 1000));
+      $('render-title').textContent = done ? $('render-title').textContent : phase;
+      fill.style.width = pct + '%';
+      $('stat-segments').textContent = Math.round(pct) + '%';
+    };
+    $('stat-segments').nextElementSibling.textContent = '整體進度';
+    const ticker = setInterval(paint, 1000);
+    document.addEventListener('visibilitychange', paint);
 
-    addLog('Actions workflow 已觸發', 'success');
-    addLog('等待 runner 啟動...', 'info');
+    addLog('已送出，等待 GitHub 派機器（通常 10～60 秒）', 'success');
 
-    // Live elapsed timer — updates every second throughout
-    const elapsedTimer = setInterval(() => {
-      elapsed++;
-      updateStatTime(elapsed);
-      if (!runId) {
-        $('render-title').textContent = '等待 Actions 啟動...';
-      } else {
-        $('render-title').textContent = '正在渲染中...';
-      }
-    }, 1000);
-
-    while (!runId && attempts < 15) {
+    while (!runId && attempts < 24) {
       attempts++;
       await new Promise(r => setTimeout(r, 5000));
       try {
@@ -1443,51 +1445,62 @@
           { headers: { Accept: 'application/vnd.github+json' } }
         );
         const data = await res.json();
-        const run = (data.workflow_runs || []).find(r => new Date(r.created_at) >= new Date(triggerTime));
-        if (run) {
-          runId = run.id;
-          runUrl = run.html_url;
-          addLog(`找到 Run #${runId}，環境初始化中`, 'success');
-        }
+        const run = (data.workflow_runs || []).find(r => new Date(r.created_at) >= new Date(triggerTime) - 5000);
+        if (run) { runId = run.id; runUrl = run.html_url; addLog(`機器已就位（Run #${runId}）`, 'success'); }
       } catch {}
     }
 
     if (!runId) {
-      clearInterval(elapsedTimer);
+      clearInterval(ticker);
       addLog('找不到 Actions run', 'error');
       showStatus('step3-status', '找不到 Actions run。<a href="https://github.com/' + REPO + '/actions" target="_blank">手動查看</a>', 'error');
       $('step3-status').style.display = 'block';
       return;
     }
 
-    let lastStatus = '';
+    // Weighted phases: setup ≈ 2 min, the render step (AI images + voice + video) ≈ 8–12 min, upload ≈ 30 s.
+    const RENDER_EST = 10 * 60 * 1000;
+    let lastPhase = '';
     while (true) {
-      await new Promise(r => setTimeout(r, 15000));
       try {
         const res = await fetch(
-          `https://api.github.com/repos/${REPO}/actions/runs/${runId}`,
+          `https://api.github.com/repos/${REPO}/actions/runs/${runId}/jobs`,
           { headers: { Accept: 'application/vnd.github+json' } }
         );
-        const run = await res.json();
-        runUrl = run.html_url;
-        const statusStr = `${run.status}/${run.conclusion || '-'}`;
-        if (statusStr !== lastStatus) {
-          lastStatus = statusStr;
-          if (run.status === 'in_progress') addLog(`渲染進行中 · <a href="${runUrl}" target="_blank">查看進度</a>`, 'info');
-        }
-        if (run.status === 'completed') {
-          clearInterval(elapsedTimer);
-          if (run.conclusion === 'success') {
-            addLog('渲染完成，正在取得影片連結...', 'success');
-            await fetchRelease();
-          } else {
-            addLog(`渲染失敗 (${run.conclusion})`, 'error');
-            showStatus('step3-status', `渲染失敗 (${run.conclusion})。<a href="${run.html_url}" target="_blank">查看詳細</a>`, 'error');
-            $('step3-status').style.display = 'block';
+        const job = ((await res.json()).jobs || [])[0];
+        if (job) {
+          const steps = job.steps || [];
+          const idx = steps.findIndex(st => st.name === 'Render video');
+          const render = steps[idx];
+          const before = idx > 0 ? steps.slice(0, idx) : [];
+          const setupDone = before.filter(st => st.status === 'completed').length;
+          if (!render || render.status === 'queued' || render.status === 'pending') {
+            phase = '安裝環境中（約 2 分鐘）';
+            pct = 3 + 22 * (before.length ? setupDone / before.length : 0);
+          } else if (render.status === 'in_progress') {
+            const t = Date.now() - new Date(render.started_at).getTime();
+            phase = 'AI 生圖＋配音＋合成影片中（最久，約 8～12 分鐘）';
+            pct = Math.min(90, 25 + 65 * (t / RENDER_EST));
+          } else if (job.status !== 'completed') {
+            phase = '上傳影片中';
+            pct = 95;
           }
-          return;
+          if (phase !== lastPhase) { lastPhase = phase; addLog(phase, 'info'); }
+          if (job.status === 'completed') {
+            done = true; clearInterval(ticker); paint();
+            if (job.conclusion === 'success') {
+              addLog('渲染完成，正在取得影片連結...', 'success');
+              await fetchRelease();
+            } else {
+              addLog(`渲染失敗 (${job.conclusion})`, 'error');
+              showStatus('step3-status', `渲染失敗 (${job.conclusion})。<a href="${runUrl}" target="_blank">查看詳細</a>`, 'error');
+              $('step3-status').style.display = 'block';
+            }
+            return;
+          }
         }
       } catch {}
+      await new Promise(r => setTimeout(r, 20000));  // 20 s keeps us under GitHub's 60 requests/hour for visitors
     }
   }
 
