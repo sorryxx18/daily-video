@@ -3,9 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>廢片生成所 DVDaily Video Studio</title>
+    <title>犀牛片場 ZTEAM Video Studio</title>
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Bangers&family=Huninn&family=Lilita+One&display=swap" rel="stylesheet">
     <style>
         * {
             margin: 0;
@@ -799,6 +800,73 @@
           .script-card { flex-direction: column; }
           .script-thumbnail { width: 100%; height: 150px; }
         }
+
+        /* ===== ZTEAM 主題（覆蓋原本紫色系） ===== */
+        :root {
+            --primary: #e3262b; --primary-dark: #b5161b; --primary-light: #ffd60a;
+            --secondary: #ffd60a; --accent: #ffd60a;
+            --bg: #0b0b0b; --bg-card: #161616; --bg-elevated: #222;
+            --text: #fff8e1; --text-muted: #c9c2a8; --border: #000;
+            --success: #3ddc84; --warning: #ffd60a;
+            --ink: #000; --hazard: repeating-linear-gradient(-45deg,#ffd60a 0 16px,#111 16px 32px);
+        }
+        body {
+            font-family: 'Huninn', 'Noto Sans TC', sans-serif;
+            background-color: #0b0b0b;
+            background-image: radial-gradient(rgba(227,38,43,.18) 1.2px, transparent 1.4px);
+            background-size: 9px 9px;
+        }
+        .bg-animation { display: none; }
+        .navbar { background: #111 !important; border-bottom: 4px solid #000; box-shadow: 0 4px 0 #e3262b; }
+        .navbar::after { content: ""; display: block; height: 8px; background: var(--hazard); }
+        .logo-icon { background: #e3262b; border: 3px solid #000; border-radius: 10px; box-shadow: 3px 3px 0 #ffd60a; color: #fff; }
+        .logo-text { font-family: 'Bangers', 'Huninn', sans-serif; letter-spacing: 1px; font-size: 1.5rem;
+            background: none; -webkit-text-fill-color: #ffd60a; color: #ffd60a; text-shadow: 2px 2px 0 #e3262b; }
+        .logo-sub { font-family: 'Lilita One', sans-serif; color: #fff8e1; letter-spacing: 1px; }
+        .hero { position: relative; text-align: left; padding: 0; margin: 1.5rem 0 2rem; border: 4px solid #000;
+            border-radius: 14px; overflow: hidden; box-shadow: 6px 6px 0 #e3262b; aspect-ratio: 16 / 9; max-height: 420px;
+            background: linear-gradient(90deg, rgba(0,0,0,0) 48%, #000 70%), #000 url('ui/banner.jpg') left center / auto 100% no-repeat; width: 100%; max-width: 100%; }
+        .hero-inner { position: absolute; right: 3%; top: 50%; transform: translateY(-50%); width: 40%; }
+        .hero-badge { background: #ffd60a; color: #111; border: 3px solid #000; box-shadow: 3px 3px 0 #000; font-weight: 800; }
+        .hero h1 { font-family: 'Bangers', 'Huninn', sans-serif; letter-spacing: 1px; color: #fff; text-shadow: 3px 3px 0 #e3262b, 5px 5px 0 #000; line-height: 1.15; }
+        .hero h1 .gradient-text { background: none; -webkit-text-fill-color: #ffd60a; color: #ffd60a; }
+        .hero p { color: #fff8e1; text-shadow: 1px 1px 0 #000; }
+        .workspace, .script-card, .stat-card, .media-item, textarea, .status, .example-chip, .log-container {
+            border: 3px solid #000 !important; box-shadow: 5px 5px 0 #000; border-radius: 12px; }
+        .workspace { background: #161616; box-shadow: 6px 6px 0 #ffd60a; }
+        .workspace-title h2, h2, h3 { font-family: 'Huninn', sans-serif; color: #ffd60a; }
+        .workspace-title-icon { background: #e3262b !important; border: 3px solid #000; color: #fff; }
+        textarea { background: #fff8e1 !important; color: #111 !important; font-family: 'Huninn', sans-serif; }
+        .btn { border: 3px solid #000 !important; border-radius: 10px; box-shadow: 4px 4px 0 #000; font-weight: 800; transition: transform .08s, box-shadow .08s; }
+        .btn:active { transform: translate(3px,3px); box-shadow: 1px 1px 0 #000; }
+        .btn-primary { background: #e3262b !important; color: #fff !important; }
+        .btn-primary:hover { background: #ff3b40 !important; }
+        .btn-ghost, .btn-secondary { background: #ffd60a !important; color: #111 !important; }
+        .example-chip { background: #222; color: #fff8e1; box-shadow: 3px 3px 0 #000; }
+        .example-chip:hover { background: #ffd60a; color: #111; }
+        .step-number { border: 3px solid #000; font-family: 'Lilita One', sans-serif; }
+        .step.active .step-number, .step.completed .step-number { background: #e3262b !important; color: #fff; box-shadow: 3px 3px 0 #ffd60a; }
+        .stepper-line-progress { background: var(--hazard) !important; }
+        .stat-value { font-family: 'Lilita One', sans-serif; color: #ffd60a; }
+        .status { position: relative; padding-left: 92px !important; min-height: 78px; background: #fff8e1 !important; color: #111 !important; font-weight: 700; }
+        .status::before { content: ""; position: absolute; left: 8px; top: 50%; transform: translateY(-50%);
+            width: 74px; height: 74px; background: center / contain no-repeat; }
+        .status.info::before, .status.running::before { background-image: url('ui/sticker3.jpg'); }
+        .status.error::before { background-image: url('ui/sticker2.jpg'); }
+        .status.done::before { background-image: url('ui/sticker4.jpg'); }
+        .status.error { background: #ffe1e1 !important; }
+        .zt-strip { margin: 2.5rem 0 1rem; border: 4px solid #000; border-radius: 12px; overflow: hidden; box-shadow: 6px 6px 0 #e3262b; }
+        .zt-strip img { display: block; width: 100%; }
+        .zt-foot { text-align: center; color: #c9c2a8; font-size: 12px; padding: 1rem 0 2rem; }
+        @media (max-width: 760px) {
+            .hero { aspect-ratio: auto; max-height: none; background: #000 url('ui/banner.jpg') left top / 100% auto no-repeat; }
+            .hero-inner { position: relative; right: auto; top: auto; transform: none; width: auto;
+                margin: 0; padding: calc(56.25vw - 1rem) 1rem 1.2rem; background: linear-gradient(transparent calc(56.25vw - 3rem), #000 calc(56.25vw - 1rem)); }
+            .hero-badge { font-size: 12px; }
+            .navbar .btn-ghost { padding: 6px 10px; font-size: 13px; }
+            body { overflow-x: hidden; }
+            .hero h1 { font-size: 1.8rem; }
+        }
     </style>
 </head>
 <body>
@@ -808,10 +876,10 @@
     <nav class="navbar">
         <div class="nav-content">
             <a href="#" class="logo">
-                <div class="logo-icon"><i class="fas fa-clapperboard"></i></div>
+                <div class="logo-icon"><i class="fas fa-fire-extinguisher"></i></div>
                 <div>
-                    <div class="logo-text">廢片生成所</div>
-                    <div class="logo-sub">DVDaily Video Studio</div>
+                    <div class="logo-text">犀牛片場</div>
+                    <div class="logo-sub">ZTEAM VIDEO STUDIO</div>
                 </div>
             </a>
             <div class="nav-actions">
@@ -824,12 +892,14 @@
     <div class="main-container">
         <!-- 英雄區 -->
         <div class="hero">
+          <div class="hero-inner">
             <div class="hero-badge">
-                <i class="fas fa-robot"></i>
-                GitHub Actions 自動渲染
+                <i class="fas fa-fire"></i>
+                防火宣導 × AI 自動出片
             </div>
-            <h1>文字轉短影音<br><span class="gradient-text">工作台</span></h1>
-            <p>把文字整理成短影音腳本，確認段落和素材後送出渲染，自動生成專業短影音。</p>
+            <h1>文字轉短影音<br><span class="gradient-text">犀牛片場</span></h1>
+            <p>貼上宣導文字，AI 分段寫腳本、配音、上字幕，確認後一鍵出片。</p>
+          </div>
         </div>
 
         <!-- 步驟導航 -->
@@ -863,6 +933,7 @@
                 </div>
                 <div class="example-chips" id="example-chips">
                     <span style="font-size:0.8rem;color:var(--text-muted);align-self:center">試試範例：</span>
+                    <button class="example-chip" onclick="loadExample('fire')">🚒 避難逃生</button>
                     <button class="example-chip" onclick="loadExample('weather')">⛈️ 天氣快報</button>
                     <button class="example-chip" onclick="loadExample('ai')">🤖 AI教學</button>
                     <button class="example-chip" onclick="loadExample('news')">📰 新聞摘要</button>
@@ -979,6 +1050,7 @@
   const REPO = 'sorryxx18/daily-video';
 
   const EXAMPLE_TEXTS = {
+    fire: `住宅火災發生時，正確的觀念能救命。如果火還小、逃生路線沒有濃煙，就立刻往外、往下逃，一路關門，不要搭電梯，也不要回頭拿東西。如果門外已經有濃煙，千萬不要開門往外衝，濃煙比火更致命。這時候要關門避難：把房門關好，用濕毛巾塞住門縫，到有窗戶的房間，打119告訴消防人員你在哪一戶、哪一個房間，並在窗邊揮手求救，等待救援。平時就要在家中裝設住宅用火災警報器，並和家人一起規劃兩條逃生路線。小火快逃，濃煙關門。`,
     weather: `今天全台受梅雨鋒面影響，中部以北及東北部地區有局部大雨，請民眾外出攜帶雨具。氣象局表示，這波鋒面預計持續到明天下午才會逐漸減弱，北部盆地溫度約在22至26度之間，濕度偏高。南部地區雲層較少，陽光偶爾露臉，氣溫則可達32度高溫，民眾注意防曬。`,
     ai: `OpenAI 今天推出最新版 GPT-4o，在多項基準測試中超越前代模型。新版本支援即時語音對話、圖像理解與程式碼生成，API 費用也大幅降低50%。開發者社群對此反應熱烈，GitHub 上相關開源專案在24小時內增加數千顆星，多家企業宣布將立即整合進自家產品。`,
     news: `台積電今日宣布，2奈米製程的量產計畫正式確立，預計2025年下半年開始出貨。法人預估，這將讓台積電在先進製程的市占率進一步提升至90%以上。此消息帶動台積電股價盤中一度上漲3%，帶動大盤整體走勢向上。半導體族群全面走揚，聯電、日月光等相關供應鏈也受惠上漲。`,
@@ -1530,5 +1602,9 @@
   initUploadDropzone();
   loadRecentVideos();
 </script>
+    <div style="max-width:1100px;margin:0 auto;padding:0 1rem">
+      <div class="zt-strip"><img src="ui/strip.jpg" alt="犀牛宣導漫畫"></div>
+      <div class="zt-foot">© 2026 Leif Huang. All rights reserved.</div>
+    </div>
 </body>
 </html>
