@@ -118,7 +118,7 @@ async def main() -> None:
     print(f"🎬 Remotion 渲染中... (總時長 {current_time:.1f}s)")
     subprocess.run(
         ["bunx", "remotion", "render", "VideoSkill", str(OUTPUT),
-         "--props", json.dumps(props), "--concurrency", "4"],
+         "--props", json.dumps(props), "--concurrency", str(os.cpu_count() or 2)],
         check=True, cwd=str(SCRIPT_DIR),
     )
     print(f"✅ 原始: {OUTPUT} ({OUTPUT.stat().st_size // 1024 // 1024}MB)")
