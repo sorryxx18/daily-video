@@ -56,6 +56,41 @@ def concat_audio(audio_paths: list, output_path: str) -> None:
     )
 
 
+
+AI_STYLE = ("bold comic illustration, bright saturated colors, clean thick outlines, "
+            "friendly cartoon characters, Taiwanese apartment setting, no text, no letters, no words")
+
+
+def generate_ai_image(prompt: str, out_path: str) -> bool:
+    """Cloudflare Workers AI (FLUX schnell) square image -> 1080x1920 portrait with blurred fill."""
+    import base64, subprocess, requests
+    token, account = os.environ.get("CF_AI_TOKEN"), os.environ.get("CF_AI_ACCOUNT")
+    if not token or not account:
+        print("          ⚠️ 缺 CF_AI_TOKEN/CF_AI_ACCOUNT，改用 Pexels")
+        return False
+    try:
+        r = requests.post(
+            f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/@cf/black-forest-labs/flux-1-schnell",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"prompt": f"{prompt}, {AI_STYLE}", "steps": 8}, timeout=120)
+        d = r.json()
+        img = (d.get("result") or {}).get("image")
+        if not d.get("success") or not img:
+            print(f"          ⚠️ AI 生圖失敗：{d.get('errors')}，改用 Pexels")
+            return False
+        raw = str(TMP / "ai_raw.jpg")
+        with open(raw, "wb") as f:
+            f.write(base64.b64decode(img))
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-filter_complex",
+                        "[0]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=30:2,eq=brightness=-0.15[bg];"
+                        "[0]scale=1080:-2[fg];[bg][fg]overlay=0:(H-h)/2-180",
+                        "-frames:v", "1", "-q:v", "2", out_path], check=True)
+        return True
+    except Exception as e:  # keep the reason visible in the log, then fall back
+        print(f"          ⚠️ AI 生圖例外：{e!r}，改用 Pexels")
+        return False
+
+
 async def main() -> None:
     print(f"📝 {len(SEGMENTS)} 個段落，開始生成...")
 
@@ -84,6 +119,9 @@ async def main() -> None:
             bg_ext = os.path.splitext(user_photo)[1].lower()
             bg_name = f"user_bg_{i:02d}{bg_ext}"
             print(f"          📷 使用用戶照片: {bg_name}")
+        elif os.environ.get("BG_MODE") == "ai" and generate_ai_image(query, str(PUBLIC_DIR / f"ai_bg_{i:02d}.jpg")):
+            bg_name = f"ai_bg_{i:02d}.jpg"
+            print(f"          🎨 AI 插圖: {bg_name}")
         else:
             print(f"          Pexels [{query[:40]}]...")
             bg_tmp = str(TMP / f"bg_{i:02d}.mp4")

@@ -12,6 +12,11 @@ on:
         required: false
         default: '📹 每日快報'
         type: string
+      bg_mode:
+        description: '背景：stock（素材庫影片）或 ai（AI 插圖）'
+        required: false
+        default: 'stock'
+        type: string
 
 jobs:
   render:
@@ -55,6 +60,9 @@ jobs:
           SEGMENTS_JSON: ${{ inputs.segments_json }}
           CATEGORY: ${{ inputs.category }}
           JAMENDO_CLIENT_ID: ${{ secrets.JAMENDO_CLIENT_ID }}
+          BG_MODE: ${{ inputs.bg_mode }}
+          CF_AI_TOKEN: ${{ secrets.CF_AI_TOKEN }}
+          CF_AI_ACCOUNT: ${{ secrets.CF_AI_ACCOUNT }}
         run: python scripts/render.py
 
       - name: Rename video
