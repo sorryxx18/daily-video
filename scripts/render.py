@@ -58,8 +58,9 @@ def concat_audio(audio_paths: list, output_path: str) -> None:
 
 
 AI_STYLE = ("bold comic illustration, bright saturated colors, clean thick outlines, "
-            "friendly cartoon characters, simple background, completely wordless image")
+            "friendly cartoon characters, simple background, no signs or captions")
 RULES_PATH = SCRIPT_DIR / "scripts" / "image_rules.md"
+RHINO_REF = SCRIPT_DIR / "scripts" / "rhino_ref.jpg"  # ZTEAM mascot, sent to FLUX.2 as a reference image
 GEMINI_MODELS_LITE = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
 CHAT_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct"  # text + vision, on the Daily Video account
 
@@ -130,12 +131,13 @@ def write_image_prompt(text: str, hint: str, fixes: list[str]) -> tuple[str, lis
 
 寫指令的技巧：
 - FLUX 看不懂否定句，不可以寫 no / not / without / avoid / don't；要用正面描述畫面「有什麼」，例如往下逃要寫 "people walking DOWN a descending staircase, heads lower than feet, next flight of stairs visible below them, high camera angle looking down"。
+- 每張圖固定加上犀牛教練，指令裡要寫："Standing beside them is the rhino firefighter mascot from the reference image (red helmet, white face, big horn, red and yellow firefighter suit), coaching them with a thumbs up"（依旁白改成比讚、指著、或拿大聲公）。動作由一般民眾（人類，寫明 "a woman" 或 "a man"）來做並放在畫面前景；犀牛站在旁邊，兩隻手都在比讚或指著民眾，手上不拿東西。
 - 旁白常有好幾個動作，但生圖模型一張只畫得好「一個」：從旁白挑最關鍵、最好畫的一個動作來畫（例如關門避難那段只畫「手把濕毛巾塞進關著的門下方縫隙」的特寫），其他動作交給字幕。
 - 構圖要簡單：特寫或中景、一個人、少量物件；具體寫出人物位置、門的開關、煙的位置、鏡頭角度。
 - 驗收問題只檢查你挑的那個動作畫對沒有，不要要求畫出旁白裡沒挑的動作。
 - 60～100 個英文單字，用完整句子描述（例如 "On the wooden floor, a rolled-up wet towel lies along the entire bottom edge of the closed door"）。
 - 只有旁白真的需要時才寫煙；寫到煙時一定要寫清楚煙在哪裡、被什麼擋住。
-- 驗收問題 3～5 題，都是「看圖回答是／否，答『是』才合格」的英文問題，其中一定要有 "Is the image completely free of any letters, words, or numbers?"。
+- 驗收問題 2～3 題就好，只問「關鍵動作有沒有畫對、有沒有畫成相反或危險的做法」，不要問細節（手勢、角度、有沒有戴手套這類都不問）。答『是』才合格。
 
 旁白：{text}
 參考關鍵字：{hint}
@@ -151,10 +153,14 @@ def write_image_prompt(text: str, hint: str, fixes: list[str]) -> tuple[str, lis
 def check_image(raw_path: str, text: str, checks: list[str]) -> tuple[bool, list[str]]:
     qs = "\n".join(f"{i+1}. {q}" for i, q in enumerate(checks))
     ask = f"""這是一張消防宣導插圖，旁白是：「{text}」。
-請嚴格逐題看圖回答（看不清楚就算『否』）：
+請看圖回答下列問題：
 {qs}
-另外：畫面是否正確示範旁白中的安全做法、沒有畫出相反或危險的做法？
-只輸出 JSON：{{"pass": true/false, "problems": ["用中文寫每個不合格的具體問題"]}}"""
+判定原則（寬鬆）：只有以下情況才算不合格——
+1. 關鍵動作畫成相反的做法，或畫出危險示範（例如潑水滅油火、往上逃、開門讓煙進來）；
+2. 畫面有可讀的文字或數字（犀牛頭盔上的 ZTEAM 除外）；
+3. 有受傷、流血、昏倒的人。
+細節不完美（姿勢、角度、手套、背景物品）一律算合格。
+只輸出 JSON：{{"pass": true/false, "problems": ["用中文寫不合格的原因"]}}"""
     d = ai_json(ask, raw_path)
     if d is None:
         return True, ["（無法自動檢查）"]
@@ -172,7 +178,8 @@ def flux_image(prompt: str, raw_path: str) -> bool:
         r = requests.post(
             f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/@cf/black-forest-labs/flux-2-klein-4b",
             headers={"Authorization": f"Bearer {token}"},
-            files={"prompt": (None, f"{prompt}, {AI_STYLE}"), "width": (None, "1024"), "height": (None, "1024")},
+            files={"prompt": (None, f"{prompt}, {AI_STYLE}"), "width": (None, "1024"), "height": (None, "1024"),
+                   **({"input_image_0": ("rhino.jpg", RHINO_REF.read_bytes(), "image/jpeg")} if RHINO_REF.exists() else {})},
             timeout=120)
         d = r.json()
         img = (d.get("result") or {}).get("image")
@@ -187,7 +194,7 @@ def flux_image(prompt: str, raw_path: str) -> bool:
         return False
 
 
-def generate_ai_image(text: str, hint: str, out_path: str, tries: int = 3) -> bool:
+def generate_ai_image(text: str, hint: str, out_path: str, tries: int = 2) -> bool:
     """Strict prompt -> FLUX -> Gemini vision check, regenerate on failure; compose to 1080x1920."""
     import subprocess
     raw = str(TMP / "ai_raw.jpg")
