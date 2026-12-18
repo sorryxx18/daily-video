@@ -61,6 +61,7 @@ jobs:
           CATEGORY: ${{ inputs.category }}
           JAMENDO_CLIENT_ID: ${{ secrets.JAMENDO_CLIENT_ID }}
           BG_MODE: ${{ inputs.bg_mode }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           CF_AI_TOKEN: ${{ secrets.CF_AI_TOKEN }}
           CF_AI_ACCOUNT: ${{ secrets.CF_AI_ACCOUNT }}
         run: python scripts/render.py

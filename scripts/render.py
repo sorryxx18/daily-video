@@ -58,15 +58,79 @@ def concat_audio(audio_paths: list, output_path: str) -> None:
 
 
 AI_STYLE = ("bold comic illustration, bright saturated colors, clean thick outlines, "
-            "friendly cartoon characters, Taiwanese apartment setting, no text, no letters, no words")
+            "friendly cartoon characters, simple background, completely wordless image")
+RULES_PATH = SCRIPT_DIR / "scripts" / "image_rules.md"
+GEMINI_MODELS = ["gemini-3.5-flash", "gemini-3-flash-preview"]
 
 
-def generate_ai_image(prompt: str, out_path: str) -> bool:
-    """Cloudflare Workers AI (FLUX schnell) square image -> 1080x1920 portrait with blurred fill."""
-    import base64, subprocess, requests
+def gemini_json(parts: list) -> dict | None:
+    """Ask Gemini for a JSON answer; returns None (and logs why) when every model fails."""
+    import requests
+    key = os.environ.get("GEMINI_API_KEY")
+    if not key:
+        print("          ⚠️ 缺 GEMINI_API_KEY，略過嚴格圖指令／檢查")
+        return None
+    for model in GEMINI_MODELS:
+        try:
+            r = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}",
+                json={"contents": [{"parts": parts}],
+                      "generationConfig": {"responseMimeType": "application/json", "temperature": 0.4}},
+                timeout=120)
+            d = r.json()
+            if r.status_code != 200:
+                print(f"          ⚠️ Gemini {model} {r.status_code}: {str(d)[:200]}")
+                continue
+            return json.loads(d["candidates"][0]["content"]["parts"][0]["text"])
+        except Exception as e:
+            print(f"          ⚠️ Gemini {model} 例外：{e!r}")
+    return None
+
+
+def write_image_prompt(text: str, hint: str, fixes: list[str]) -> tuple[str, list[str]]:
+    rules = RULES_PATH.read_text(encoding="utf-8") if RULES_PATH.exists() else ""
+    ask = f"""你在幫消防局宣導短片畫插圖。根據下面的旁白，寫一段英文生圖指令給 FLUX 模型，並列出驗收問題。
+
+規則（一定要遵守）：
+{rules}
+
+寫指令的技巧：
+- FLUX 看不懂否定句，不可以寫 no / not / without / avoid / don't；要用正面描述畫面「有什麼」，例如往下逃要寫 "people walking DOWN a descending staircase, heads lower than feet, next flight of stairs visible below them, high camera angle looking down"。
+- 只描述一個場景、一個動作，具體寫出人物位置、門的開關、煙的位置、鏡頭角度。
+- 60～90 個英文單字。
+- 驗收問題 3～5 題，都是「看圖回答是／否，答『是』才合格」的英文問題，其中一定要有 "Is the image completely free of any letters, words, or numbers?"。
+
+旁白：{text}
+參考關鍵字：{hint}
+{"上一張圖被退件的原因（這次要針對修正）：" + "；".join(fixes) if fixes else ""}
+
+只輸出 JSON：{{"prompt": "...", "checks": ["...", "..."]}}"""
+    d = gemini_json([{"text": ask}])
+    if not d or not d.get("prompt"):
+        return hint, []
+    return d["prompt"], list(d.get("checks") or [])
+
+
+def check_image(raw_path: str, text: str, checks: list[str]) -> tuple[bool, list[str]]:
+    import base64
+    b64 = base64.b64encode(open(raw_path, "rb").read()).decode()
+    qs = "\n".join(f"{i+1}. {q}" for i, q in enumerate(checks))
+    ask = f"""這是一張消防宣導插圖，旁白是：「{text}」。
+請嚴格逐題看圖回答（看不清楚就算『否』）：
+{qs}
+另外：畫面是否正確示範旁白中的安全做法、沒有畫出相反或危險的做法？
+只輸出 JSON：{{"pass": true/false, "problems": ["用中文寫每個不合格的具體問題"]}}"""
+    d = gemini_json([{"inline_data": {"mime_type": "image/jpeg", "data": b64}}, {"text": ask}])
+    if d is None:
+        return True, ["（無法自動檢查）"]
+    return bool(d.get("pass")), list(d.get("problems") or [])
+
+
+def flux_image(prompt: str, raw_path: str) -> bool:
+    import base64, requests
     token, account = os.environ.get("CF_AI_TOKEN"), os.environ.get("CF_AI_ACCOUNT")
     if not token or not account:
-        print("          ⚠️ 缺 CF_AI_TOKEN/CF_AI_ACCOUNT，改用 Pexels")
+        print("          ⚠️ 缺 CF_AI_TOKEN/CF_AI_ACCOUNT")
         return False
     try:
         r = requests.post(
@@ -76,19 +140,42 @@ def generate_ai_image(prompt: str, out_path: str) -> bool:
         d = r.json()
         img = (d.get("result") or {}).get("image")
         if not d.get("success") or not img:
-            print(f"          ⚠️ AI 生圖失敗：{d.get('errors')}，改用 Pexels")
+            print(f"          ⚠️ AI 生圖失敗：{d.get('errors')}")
             return False
-        raw = str(TMP / "ai_raw.jpg")
-        with open(raw, "wb") as f:
+        with open(raw_path, "wb") as f:
             f.write(base64.b64decode(img))
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-filter_complex",
-                        "[0]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=30:2,eq=brightness=-0.15[bg];"
-                        "[0]scale=1080:-2[fg];[bg][fg]overlay=0:(H-h)/2-180",
-                        "-frames:v", "1", "-q:v", "2", out_path], check=True)
         return True
-    except Exception as e:  # keep the reason visible in the log, then fall back
-        print(f"          ⚠️ AI 生圖例外：{e!r}，改用 Pexels")
+    except Exception as e:
+        print(f"          ⚠️ AI 生圖例外：{e!r}")
         return False
+
+
+def generate_ai_image(text: str, hint: str, out_path: str, tries: int = 3) -> bool:
+    """Strict prompt -> FLUX -> Gemini vision check, regenerate on failure; compose to 1080x1920."""
+    import subprocess
+    raw = str(TMP / "ai_raw.jpg")
+    fixes: list[str] = []
+    ok_any = False
+    for n in range(1, tries + 1):
+        prompt, checks = write_image_prompt(text, hint, fixes)
+        print(f"          ✍️ 圖指令#{n}: {prompt[:160]}")
+        if not flux_image(prompt, raw):
+            continue
+        ok_any = True
+        if not checks:
+            break
+        passed, problems = check_image(raw, text, checks)
+        print(f"          🔎 檢查#{n}: {'合格' if passed else '不合格'} {problems}")
+        if passed:
+            break
+        fixes = problems
+    if not ok_any:
+        return False
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-filter_complex",
+                    "[0]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=30:2,eq=brightness=-0.15[bg];"
+                    "[0]scale=1080:-2[fg];[bg][fg]overlay=0:(H-h)/2-180",
+                    "-frames:v", "1", "-q:v", "2", out_path], check=True)
+    return True
 
 
 async def main() -> None:
@@ -119,7 +206,7 @@ async def main() -> None:
             bg_ext = os.path.splitext(user_photo)[1].lower()
             bg_name = f"user_bg_{i:02d}{bg_ext}"
             print(f"          📷 使用用戶照片: {bg_name}")
-        elif os.environ.get("BG_MODE") == "ai" and generate_ai_image(query, str(PUBLIC_DIR / f"ai_bg_{i:02d}.jpg")):
+        elif os.environ.get("BG_MODE") == "ai" and generate_ai_image(text, query, str(PUBLIC_DIR / f"ai_bg_{i:02d}.jpg")):
             bg_name = f"ai_bg_{i:02d}.jpg"
             print(f"          🎨 AI 插圖: {bg_name}")
         else:
