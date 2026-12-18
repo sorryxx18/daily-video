@@ -63,9 +63,9 @@ function makeDB() {
           const [ipHash, ...statuses] = args;
           return { n: jobs.filter((j) => j.ip_hash === ipHash && statuses.includes(j.status)).length };
         }
-        if (sql.includes("WHERE status = 'queued' ORDER BY created_at")) {
+        if (sql.includes("WHERE status = 'queued' ORDER BY")) {
           return jobs.filter((j) => j.status === "queued")
-            .sort((a, b) => a.created_at - b.created_at)[0] || null;
+            .sort((a, b) => ((b.ip_hash === "owner") - (a.ip_hash === "owner")) || (a.created_at - b.created_at))[0] || null;
         }
         if (sql.includes("FROM muse_jobs WHERE id = ?")) {
           return jobs.find((j) => j.id === args[0]) || null;
@@ -354,6 +354,23 @@ const putAsset = (i, type, bytes, lease = leaseToken) => worker.fetch(
   assert.equal((await mk("5.5.5.5")).status, 201);
   assert.equal((await mk("6.6.6.6")).status, 429);
   ok("每日上限達標回 429");
+}
+
+// 管理者碼：免每日上限、可同時多個、優先被領
+{
+  const envO = makeEnv({ MUSE_DAILY_CAP: "1", MUSE_OWNER_CODE: "owner-test" });
+  const mk = (code, ip) => worker.fetch(jsonReq("/muse/jobs",
+    { segments: SEGMENTS, duration: 30 }, { "X-Invite-Code": code, "CF-Connecting-IP": ip }), envO);
+  assert.equal((await mk("invite-test", "9.9.9.1")).status, 201);
+  assert.equal((await mk("invite-test", "9.9.9.2")).status, 429);
+  const o1 = await mk("owner-test", "9.9.9.3");
+  assert.equal(o1.status, 201);
+  const o1id = (await o1.json()).job_id;
+  assert.equal((await mk("owner-test", "9.9.9.3")).status, 201);
+  const c = await (await worker.fetch(jsonReq("/muse/claim", {}, { Authorization: "Bearer agent-test" }), envO)).json();
+  assert.equal(c.job_id, o1id);
+  assert.equal((await mk("wrong", "9.9.9.4")).status, 403);
+  ok("管理者碼免上限、可多個、優先被領；錯碼 403");
 }
 
 console.log(`\n全部通過：${passed} 項`);

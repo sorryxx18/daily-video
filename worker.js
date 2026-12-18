@@ -20,7 +20,7 @@
  * cron scheduled                    → 逾時降級掃描
  *
  * Secrets: GITHUB_PAT, GEMINI_API_KEY, PEXELS_API_KEY,
- *          MUSE_AGENT_SECRET, MUSE_INVITE_CODE, RENDER_FETCH_SECRET
+ *          MUSE_AGENT_SECRET, MUSE_INVITE_CODE, MUSE_OWNER_CODE（管理者，免上限＋優先）, RENDER_FETCH_SECRET
  * Bindings: DB (D1), ASSETS (R2) 或 MUSE_KV (Workers KV，免綁卡)；Vars: MUSE_ENABLED, MUSE_DAILY_CAP
  */
 
@@ -106,6 +106,7 @@ const MUSE_QUEUE_MAX = 3;
 const MUSE_LEASE_MS = 20 * 60 * 1000;
 const MUSE_QUEUE_TIMEOUT_MS = 20 * 60 * 1000;
 const MUSE_MAX_ATTEMPTS = 2;
+const MUSE_OWNER_MARK = "owner"; // 管理者任務的 ip_hash 標記（領任務時排最前）
 const MUSE_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
 const MUSE_CLIP_MAX_BYTES = 24 * 1024 * 1024; // KV 單值上限 25MB
 const MUSE_ACTIVE_STATUSES = ["queued", "claimed", "generating", "assets_ready", "rendering"];
@@ -378,8 +379,10 @@ async function handleMuse(request, env, url) {
   // ── 建立任務 ──
   if (request.method === "POST" && path === "/muse/jobs") {
     if (!museEnabled(env)) return jsonRes({ error: "學妹全生成目前未開放" }, 503);
-    if (!env.MUSE_INVITE_CODE ||
-        !timingSafeEqual(request.headers.get("x-invite-code") || "", env.MUSE_INVITE_CODE)) {
+    const code = request.headers.get("x-invite-code") || "";
+    // 管理者碼：不算每日上限、不受「一人一個進行中」限制、優先被學妹領走
+    const isOwner = !!env.MUSE_OWNER_CODE && timingSafeEqual(code, env.MUSE_OWNER_CODE);
+    if (!isOwner && (!env.MUSE_INVITE_CODE || !timingSafeEqual(code, env.MUSE_INVITE_CODE))) {
       return jsonRes({ error: "邀請碼錯誤" }, 403);
     }
     let body;
@@ -390,20 +393,20 @@ async function handleMuse(request, env, url) {
     const pendingRow = await env.DB.prepare(
       "SELECT COUNT(*) AS n FROM muse_jobs WHERE status = 'queued'"
     ).first();
-    if ((pendingRow?.n ?? 0) >= MUSE_QUEUE_MAX) {
+    if (!isOwner && (pendingRow?.n ?? 0) >= MUSE_QUEUE_MAX) {
       return jsonRes({ error: "學妹排隊已滿，請稍後或改用 Cloudflare 快速模式" }, 429);
     }
 
     const ip = request.headers.get("cf-connecting-ip") || "unknown";
-    const ipHash = await sha256Hex(ip);
+    const ipHash = isOwner ? MUSE_OWNER_MARK : await sha256Hex(ip);
     const activeRow = await env.DB.prepare(
       `SELECT COUNT(*) AS n FROM muse_jobs WHERE ip_hash = ? AND status IN (${MUSE_ACTIVE_STATUSES.map(() => "?").join(",")})`
     ).bind(ipHash, ...MUSE_ACTIVE_STATUSES).first();
-    if ((activeRow?.n ?? 0) >= 1) return jsonRes({ error: "你已有一個進行中的學妹任務" }, 429);
+    if (!isOwner && (activeRow?.n ?? 0) >= 1) return jsonRes({ error: "你已有一個進行中的學妹任務" }, 429);
 
     const cap = Math.max(1, Number(env.MUSE_DAILY_CAP ?? 3) || 3);
     const day = taipeiDay();
-    const counter = await env.DB.prepare(
+    const counter = isOwner ? { jobs_created: 0 } : await env.DB.prepare(
       `INSERT INTO muse_daily_counter (day, jobs_created) VALUES (?, 1)
        ON CONFLICT(day) DO UPDATE SET jobs_created = jobs_created + 1
        WHERE jobs_created < ? RETURNING jobs_created`
@@ -433,7 +436,7 @@ async function handleMuse(request, env, url) {
     if (!requireAgent(env, request)) return jsonRes({ error: "unauthorized" }, 401);
     for (let attempt = 0; attempt < 3; attempt++) {
       const candidate = await env.DB.prepare(
-        "SELECT * FROM muse_jobs WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1"
+        "SELECT * FROM muse_jobs WHERE status = 'queued' ORDER BY (ip_hash = 'owner') DESC, created_at ASC LIMIT 1"
       ).first();
       if (!candidate) return new Response(null, { status: 204, headers: CORS });
       const leaseToken = randomToken();
