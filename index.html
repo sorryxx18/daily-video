@@ -855,6 +855,10 @@
         .status.error::before { background-image: url('ui/sticker2.jpg'); }
         .status.done::before { background-image: url('ui/sticker4.jpg'); }
         .status.error { background: #ffe1e1 !important; }
+.zt-duration { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; margin: .2rem 0 .8rem; font-weight: 800; color: #ffd60a; }
+        .zt-duration label { background: #222; color: #fff8e1; border: 3px solid #000; border-radius: 10px; padding: .35rem .8rem; box-shadow: 3px 3px 0 #000; cursor: pointer; }
+        .zt-duration label:has(input:checked) { background: #e3262b; color: #fff; }
+        .zt-duration input { accent-color: #ffd60a; }
         .zt-strip { margin: 2.5rem 0 1rem; border: 4px solid #000; border-radius: 12px; overflow: hidden; box-shadow: 6px 6px 0 #e3262b; }
         .zt-strip img { display: block; width: 100%; }
         .zt-foot { text-align: center; color: #c9c2a8; font-size: 12px; padding: 1rem 0 2rem; }
@@ -928,7 +932,7 @@
                 <div class="workspace-header">
                     <div class="workspace-title">
                         <div class="workspace-title-icon"><i class="fas fa-file-lines"></i></div>
-                        <div><h2>輸入內容</h2><p>貼上文字，AI 自動生成五段腳本</p></div>
+                        <div><h2>輸入內容</h2><p>第一行寫主題（例如：油鍋起火），下面貼資料或新聞，AI 寫成宣導腳本</p></div>
                     </div>
                 </div>
                 <div class="example-chips" id="example-chips">
@@ -939,7 +943,13 @@
                     <button class="example-chip" onclick="loadExample('news')">📰 新聞摘要</button>
                     <button class="example-chip" onclick="loadExample('trend')">🔥 熱門話題</button>
                 </div>
-                <textarea id="raw-text" placeholder="貼上天氣報告、新聞摘要、課程筆記，或任何想轉成影片的文字。"></textarea>
+                <div class="zt-duration">影片長度：
+                    <label><input type="radio" name="dur" value="30" onchange="$('video-duration').value=this.value"> 30 秒</label>
+                    <label><input type="radio" name="dur" value="60" checked onchange="$('video-duration').value=this.value"> 1 分鐘</label>
+                    <label><input type="radio" name="dur" value="90" onchange="$('video-duration').value=this.value"> 1 分半</label>
+                    <input type="hidden" id="video-duration" value="60">
+                </div>
+                <textarea id="raw-text" placeholder="第一行：主題（例如 油鍋起火）&#10;下面：相關資料、新聞或你想強調的重點"></textarea>
                 <div class="action-bar" style="justify-content:flex-end;margin-top:1rem">
                     <button class="btn btn-primary btn-large" id="generate-btn" onclick="generateScript()">
                         <i class="fas fa-magic"></i> 生成腳本
@@ -1120,7 +1130,7 @@
       const res = await fetch(workerUrl + '/preview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ raw_text: rawText }),
+        body: JSON.stringify({ raw_text: rawText, duration: Number(($('video-duration') || {}).value || 60) }),
       });
       const data = await res.json();
 
@@ -1319,7 +1329,7 @@
   }
 
   function updateSegmentPhotoSlots() {
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 12; i++) {
       const slot = $(`seg-photo-${i}`);
       const card = $(`script-card-${i}`);
       const meta = $(`seg-meta-${i}`);
@@ -1459,7 +1469,7 @@
     }
 
     // Weighted phases: setup ≈ 2 min, the render step (AI images + voice + video) ≈ 8–12 min, upload ≈ 30 s.
-    const RENDER_EST = 10 * 60 * 1000;
+    const RENDER_EST = 5 * 60 * 1000;
     let lastPhase = '';
     while (true) {
       try {
@@ -1479,7 +1489,7 @@
             pct = 3 + 22 * (before.length ? setupDone / before.length : 0);
           } else if (render.status === 'in_progress') {
             const t = Date.now() - new Date(render.started_at).getTime();
-            phase = 'AI 生圖＋配音＋合成影片中（最久，約 8～12 分鐘）';
+            phase = 'AI 生圖＋配音＋合成影片中（最久，約 4～8 分鐘）';
             pct = Math.min(90, 25 + 65 * (t / RENDER_EST));
           } else if (job.status !== 'completed') {
             phase = '上傳影片中';

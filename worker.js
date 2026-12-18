@@ -20,8 +20,8 @@ const CORS = {
 
 const GEMINI_MODELS = [
   "gemini-3-flash-preview",
-  "gemini-2.5-flash-preview-05-20",
-  "gemini-1.5-flash",
+  "gemini-3.5-flash",
+  "gemini-3.5-flash-lite",
 ];
 
 async function callGemini(apiKey, prompt) {
@@ -37,37 +37,40 @@ async function callGemini(apiKey, prompt) {
       return { ok: true, text: data.candidates[0].content.parts[0].text, model };
     }
     const err = data.error?.message || JSON.stringify(data.error || data);
-    if (!err.includes("429") && !err.includes("quota") && !err.includes("RESOURCE_EXHAUSTED")) {
+    const busy = [429, 500, 503, 404].includes(res.status) || /quota|RESOURCE_EXHAUSTED|UNAVAILABLE|high demand/i.test(err);
+    if (!busy) {
       return { ok: false, error: `${model}: ${err}` };
     }
-    // quota exceeded — try next model
+    // busy / quota / model gone — try next model
   }
-  return { ok: false, error: "All models quota exceeded" };
+  return { ok: false, error: "AI 目前太忙，請過一分鐘再按一次" };
 }
 
-function makePrompt(rawText) {
-  return `你是一個短影音腳本編輯，擅長把資訊轉換成口語中文影片腳本。
+function makePrompt(rawText, duration) {
+  // ~4.2 spoken Chinese characters per second with the edge-tts voice used in render.py
+  // measured: the TTS voice reads ~4.35 characters per second including pauses
+  const plan = { 30: [3, 44], 60: [5, 60], 90: [7, 64] }[duration] || [5, 60];
+  const [n, chars] = plan;
+  const total = n * chars;
+  const example = Array.from({ length: n }, (_, i) => `    ["第${i + 1}段口語中文。", "english visual description"]`).join(",\n");
+  return `你是臺北市政府消防局的防火宣導短片編劇，要把下面的內容寫成給一般民眾看的宣導短片旁白。
 
 原始內容：
 ${rawText}
 
-任務：
-1. 判斷影片類別（從下列選一個最合適的 emoji + 中文標籤）：
-   ⛈️ 天氣快報 / 🤖 AI教學 / 📰 新聞摘要 / 🔥 熱門話題 / 📚 知識分享 / 📹 每日快報
-
-2. 生成恰好 5 個段落，每段是 2-3 句口語中文（自然流暢，適合 TTS 朗讀），加上一組英文 Pexels 影片搜尋關鍵字（3-5 個詞，描述畫面上具體看到的場景：人物、地點、物件、動作。用視覺具體詞，不用抽象主題詞）。
-    好：「smoke detector beeping bedroom night」「firefighters rescue building flames」「elderly woman smoke alarm check」
-    壞：「fire news background」「safety home」「news report」
+寫作規則：
+1. 主題：原始內容第一行若像標題（例如「油鍋起火」），那就是本片主題，全片每一段都要圍繞這個主題；沒有標題就自己判斷最重要的防火觀念當主題。
+2. 用途是「教民眾該怎麼做」，不是報新聞。原始內容若是案例或新聞，最多用第一段一兩句當引子（例如「最近又有民眾在家煮飯時油鍋起火」），後面都講正確做法、常見錯誤、平時預防。
+3. 不寫任何個資：不寫地址、路名、傷者身分、醫院名稱、日期。
+4. 內容要符合消防局的正確觀念（例如油鍋起火不能潑水、要關火蓋鍋蓋；小火快逃、濃煙關門）。不確定的事不要寫。
+5. 長度（最重要，超過就會被退件）：影片 ${duration || 60} 秒，寫「恰好 ${n} 段」，每段不超過 ${chars} 個字（含標點），全片合計不超過 ${total} 個字。寧可短、只講最重要的 2～3 個觀念，不要解釋原理細節。口語、好念、適合 TTS 朗讀。最後一段收在一句好記的口訣。不寫機關名稱或「關心您」之類的結尾。
+6. 每段附一組英文畫面描述（8～15 個英文單字），寫這段畫面上「正確示範」的具體動作，例如 "woman turning off the stove knob and covering a burning pan with a metal lid"。
 
 輸出格式（只輸出 JSON，不要任何其他文字）：
 {
-  "category": "⛈️ 天氣快報",
+  "category": "🚒 防火宣導",
   "segments": [
-    ["第一段口語中文，2-3句。", "english pexels query"],
-    ["第二段口語中文，2-3句。", "english pexels query"],
-    ["第三段口語中文，2-3句。", "english pexels query"],
-    ["第四段口語中文，2-3句。", "english pexels query"],
-    ["第五段口語中文，2-3句。", "english pexels query"]
+${example}
   ]
 }`;
 }
@@ -171,13 +174,25 @@ export default {
         return new Response(JSON.stringify({ error: "raw_text too short" }), { status: 400, headers: { "Content-Type": "application/json", ...CORS } });
       }
 
-      const result = await callGemini(env.GEMINI_API_KEY, makePrompt(rawText));
+      const duration = [30, 60, 90].includes(Number(body.duration)) ? Number(body.duration) : 60;
+      // Spoken length is what the user picks, so over-long scripts get one rewrite with the measured overshoot.
+      const limit = { 30: 135, 60: 275, 90: 410 }[duration];
+      let prompt = makePrompt(rawText, duration);
+      let result, parsed;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        result = await callGemini(env.GEMINI_API_KEY, prompt);
+        if (!result.ok) break;
+        try { parsed = parseGeminiJSON(result.text); } catch { parsed = null; break; }
+        const chars = (parsed.segments || []).reduce((n, s) => n + String(s[0] || "").length, 0);
+        if (chars <= limit * 1.1) break;
+        prompt = makePrompt(rawText, duration) + `\n\n上一次你寫了 ${chars} 個字，超過上限 ${limit} 字。請重寫，刪掉次要內容，每段更短。`;
+      }
       if (!result.ok) {
         return new Response(JSON.stringify({ error: result.error }), { status: 500, headers: { "Content-Type": "application/json", ...CORS } });
       }
 
       try {
-        const parsed = parseGeminiJSON(result.text);
+        if (!parsed) throw new Error("unparsed");
         return new Response(JSON.stringify({ ...parsed, model: result.model }), {
           headers: { "Content-Type": "application/json", ...CORS }
         });
