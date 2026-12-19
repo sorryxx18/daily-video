@@ -32,23 +32,27 @@ const CORS = {
   "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
 };
 
+// 免費額度（12/19 AI Studio 後台）：helium 5/分、20/天（品質最好，留給寫腳本）；3.5-flash-lite 15/分、500/天
 const GEMINI_MODELS = [
-  "gemini-3-flash-preview",
-  "gemini-3.5-flash",
+  "gemini-helium",
   "gemini-3.5-flash-lite",
 ];
+const GEMINI_LITE_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
 
-async function callGemini(apiKey, prompt) {
-  for (const model of GEMINI_MODELS) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+// 金鑰放 x-goog-api-key 標頭，不放網址（網址會進日誌）
+async function callGemini(apiKey, promptOrParts, models = GEMINI_MODELS) {
+  const parts = typeof promptOrParts === "string" ? [{ text: promptOrParts }] : promptOrParts;
+  for (const model of models) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
     const res = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+      body: JSON.stringify({ contents: [{ parts }] }),
     });
-    const data = await res.json();
-    if (res.ok && data.candidates?.[0]?.content?.parts?.[0]?.text) {
-      return { ok: true, text: data.candidates[0].content.parts[0].text, model };
+    const data = await res.json().catch(() => ({}));
+    const text = (data.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join("");
+    if (res.ok && text) {
+      return { ok: true, text, model };
     }
     const err = data.error?.message || JSON.stringify(data.error || data);
     const busy = [429, 500, 503, 404].includes(res.status) || /quota|RESOURCE_EXHAUSTED|UNAVAILABLE|high demand/i.test(err);
@@ -836,14 +840,10 @@ export default {
         })),
       ];
 
-      const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=${env.GEMINI_API_KEY}`;
-      const geminiRes = await fetch(geminiUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contents: [{ parts }] }),
-      });
-      const geminiData = await geminiRes.json();
-      const text = geminiData.candidates?.[0]?.content?.parts?.[0]?.text;
+      const g = await callGemini(env.GEMINI_API_KEY, parts, GEMINI_LITE_MODELS);
+      const geminiRes = { ok: g.ok };
+      const geminiData = { error: { message: g.error } };
+      const text = g.ok ? g.text : "";
       if (!geminiRes.ok || !text) {
         return new Response(
           JSON.stringify({ error: geminiData.error?.message || "Gemini Vision failed" }),

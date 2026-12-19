@@ -78,7 +78,8 @@ def ai_json(text: str, image_path: str | None = None) -> dict | None:
         for gm in GEMINI_MODELS_LITE:
             try:
                 r = requests.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{gm}:generateContent?key={key}",
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{gm}:generateContent",
+                    headers={"x-goog-api-key": key},  # 金鑰放標頭，不放網址
                     json={"contents": [{"parts": parts}],
                           "generationConfig": {"responseMimeType": "application/json", "temperature": 0.3}},
                     timeout=120)
