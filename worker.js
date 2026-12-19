@@ -47,7 +47,11 @@ async function callGemini(apiKey, promptOrParts, models = GEMINI_MODELS) {
     const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-      body: JSON.stringify({ contents: [{ parts }] }),
+      // helium 預設 thinking=high 很慢（短文 30 秒+），寫腳本用 low 就夠
+      body: JSON.stringify({
+        contents: [{ parts }],
+        ...(model === "gemini-helium" ? { generationConfig: { thinkingConfig: { thinkingLevel: "low" } } } : {}),
+      }),
     });
     const data = await res.json().catch(() => ({}));
     const text = (data.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join("");
