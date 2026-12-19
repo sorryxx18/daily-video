@@ -1006,6 +1006,7 @@
                     <input type="password" id="muse-invite" autocomplete="off" placeholder="邀請碼或管理者碼（填一次會記住）"
                            style="flex:1;max-width:320px;padding:.5rem .8rem;border:3px solid #000;border-radius:10px;background:#fff8e1;color:#111">
                 </div>
+                <div id="muse-seen" style="display:none;margin:-.4rem 0 .8rem;font-weight:700;font-size:.92rem"></div>
                 <div class="divider"></div>
                 <div class="action-bar">
                     <button class="btn btn-secondary btn-large" onclick="backToStep1()">
@@ -1631,6 +1632,25 @@
     const isMuse = selectedEngine() === 'muse';
     $('muse-invite-row').style.display = isMuse ? 'flex' : 'none';
     if (isMuse) $('muse-invite').value = localStorage.getItem('muse_invite') || '';
+    $('muse-seen').style.display = isMuse ? 'block' : 'none';
+    if (isMuse) refreshMuseSeen();
+  }
+
+  // 學妹最後上線（hook 最後一次查 pending 的時間）
+  async function refreshMuseSeen() {
+    const el = $('muse-seen');
+    try {
+      const d = await (await fetch(`${getWorkerUrl()}/muse/pending?view=1`)).json();
+      if (!d.agent_seen) { el.textContent = '🦏 學妹還沒上線過'; el.style.color = '#ffb4b4'; return; }
+      const mins = Math.floor((Date.now() - d.agent_seen) / 60000);
+      const ok = mins <= 3;
+      el.textContent = ok
+        ? `🟢 學妹在線（${mins < 1 ? '剛剛' : mins + ' 分鐘前'}查過任務），約 1 分鐘內接單`
+        : `🟡 學妹 ${mins} 分鐘前最後上線，可能要等比較久；急的話改選「⚡ Cloudflare 快速」`;
+      el.style.color = ok ? '#9be7a1' : '#ffd60a';
+    } catch (e) {
+      el.textContent = '';
+    }
   }
 
   async function submitMuseJob(segments, category) {
@@ -1695,6 +1715,10 @@
           }
           $('render-title').textContent = '正在渲染中...';
           if (st.render_trigger_time) pollRun(st.render_trigger_time);
+        } else if (st.status === 'done') {
+          clearInterval(musePollTimer);
+          $('render-title').textContent = '✅ 影片已完成，見下方「最新影片」';
+          localStorage.removeItem('muse_job');
         } else if (['cancelled', 'expired', 'failed'].includes(st.status)) {
           clearInterval(musePollTimer);
           showStatus('step3-status', `學妹任務已${st.status === 'cancelled' ? '取消' : '結束'}，可重新製作或改用快速模式。`, 'error');

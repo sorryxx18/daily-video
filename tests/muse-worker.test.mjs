@@ -19,6 +19,7 @@ const deleted = [];
 let publicListing = [];
 globalThis.fetch = async (url, opts = {}) => {
   const u = String(url);
+  if (u.includes("/runs?")) return Response.json({ workflow_runs: globalThis.__runs || [] });
   if (u.includes("/actions/workflows/")) {
     dispatchCount++;
     lastDispatch = JSON.parse(opts.body);
@@ -39,6 +40,7 @@ globalThis.fetch = async (url, opts = {}) => {
 function makeDB() {
   const jobs = [];
   const counters = new Map();
+  const meta = new Map([["agent_seen", 0]]);
   const norm = (sql) => sql.replace(/\s+/g, " ").trim();
   function prepare(sqlRaw) {
     const sql = norm(sqlRaw);
@@ -70,11 +72,13 @@ function makeDB() {
         if (sql.includes("FROM muse_jobs WHERE id = ?")) {
           return jobs.find((j) => j.id === args[0]) || null;
         }
+        if (sql.startsWith("SELECT v FROM muse_meta")) return meta.has("agent_seen") ? { v: meta.get("agent_seen") } : null;
         throw new Error("unmocked first(): " + sql);
       },
       async all() {
         if (sql.includes("status = 'queued' AND created_at <")) {
-          return { results: jobs.filter((j) => j.status === "queued" && j.created_at < args[0]) };
+          return { results: jobs.filter((j) => j.status === "queued" && j.created_at < args[0] &&
+            (args.length < 2 || j.ip_hash !== "owner" || j.created_at < args[1])) };
         }
         if (sql.includes("lease_expires <")) {
           return { results: jobs.filter((j) => ["claimed", "generating"].includes(j.status) && j.lease_expires < args[0]) };
@@ -82,9 +86,23 @@ function makeDB() {
         if (sql.includes("status = 'assets_ready'")) {
           return { results: jobs.filter((j) => j.status === "assets_ready" && j.updated_at < args[0]) };
         }
+        if (sql.includes("WHERE status = 'rendering' AND render_trigger_time IS NOT NULL")) {
+          return { results: jobs.filter((j) => j.status === "rendering" && j.render_trigger_time && j.updated_at < args[0]) };
+        }
         throw new Error("unmocked all(): " + sql);
       },
       async run() {
+        if (sql.startsWith("UPDATE muse_meta SET v = ? WHERE k = 'agent_seen'")) {
+          const [t, lim] = args;
+          if ((meta.get("agent_seen") ?? 0) < lim) { meta.set("agent_seen", t); return { meta: { changes: 1 } }; }
+          return { meta: { changes: 0 } };
+        }
+        if (sql.startsWith("UPDATE muse_jobs SET status = ?, updated_at = ? WHERE id = ? AND status = 'rendering'")) {
+          const [st, up, id] = args;
+          const j = jobs.find((x) => x.id === id && x.status === "rendering");
+          if (j) Object.assign(j, { status: st, updated_at: up });
+          return { meta: { changes: j ? 1 : 0 } };
+        }
         if (sql.startsWith("INSERT INTO muse_jobs")) {
           const [id, hash, category, segments, duration, auto, ipHash, created, updated] = args;
           jobs.push({
@@ -371,6 +389,65 @@ const putAsset = (i, type, bytes, lease = leaseToken) => worker.fetch(
   assert.equal(c.job_id, o1id);
   assert.equal((await mk("wrong", "9.9.9.4")).status, 403);
   ok("管理者碼免上限、可多個、優先被領；錯碼 403");
+}
+
+// 12/19：進度以實際檔案為準、管理員自動渲染、管理員 45 分鐘才降級、渲染完標 done、學妹最後上線
+{
+  const envX = makeEnv({ MUSE_OWNER_CODE: "owner-test", MUSE_DAILY_CAP: "5" });
+  const mkX = (code, ip) => worker.fetch(jsonReq("/muse/jobs",
+    { segments: SEGMENTS, duration: 30 }, { "X-Invite-Code": code, "CF-Connecting-IP": ip }), envX);
+  const statusX = async (id, tok) => (await (await worker.fetch(req(`/muse/jobs/${id}/status`, { headers: { "X-Job-Token": tok } }), envX)).json());
+
+  // 學妹最後上線：hook 查會記，網頁 ?view=1 不記
+  let p = await (await worker.fetch(req("/muse/pending?view=1"), envX)).json();
+  assert.equal(p.agent_seen || 0, 0);
+  p = await (await worker.fetch(req("/muse/pending"), envX)).json();
+  assert.ok(p.agent_seen > 0);
+  ok("pending 記下學妹最後上線，?view=1 不記");
+
+  // 管理員 45 分鐘才降級；同事 20 分鐘
+  const g = await (await mkX("invite-test", "7.7.7.1")).json();
+  const o = await (await mkX("owner-test", "7.7.7.2")).json();
+  const realNow = Date.now;
+  const ctx = { waitUntil: (pr) => pr };
+  try {
+    Date.now = () => realNow() + 25 * 60 * 1000;
+    await worker.scheduled({ scheduledTime: Date.now() + 60 * 1000 }, envX, ctx);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal((await statusX(g.job_id, g.job_token)).status, "fallback");
+    assert.equal((await statusX(o.job_id, o.job_token)).status, "queued");
+    Date.now = () => realNow() + 50 * 60 * 1000;
+    await worker.scheduled({ scheduledTime: Date.now() + 60 * 1000 }, envX, ctx);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal((await statusX(o.job_id, o.job_token)).status, "fallback");
+  } finally { Date.now = realNow; }
+  ok("同事 20 分鐘降級、管理員 45 分鐘才降級");
+
+  // 管理員任務：進度照實際檔案算、交件自動渲染、GitHub 跑完標 done
+  const o2 = await (await mkX("owner-test", "7.7.7.3")).json();
+  const c = await (await worker.fetch(jsonReq("/muse/claim", {}, { Authorization: "Bearer agent-test" }), envX)).json();
+  assert.equal(c.job_id, o2.job_id);
+  const JPG2 = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 9, 9]);
+  const put = (i) => worker.fetch(req(`/muse/jobs/${o2.job_id}/assets/${i}?type=image`, {
+    method: "PUT", headers: { Authorization: "Bearer agent-test", "X-Lease-Token": c.lease_token }, body: JPG2 }), envX);
+  assert.equal((await put(0)).status, 200);
+  const pr = await (await worker.fetch(jsonReq(`/muse/jobs/${o2.job_id}/progress`,
+    { lease_token: c.lease_token, progress_images: 3, progress_clips: 3 }, { Authorization: "Bearer agent-test" }), envX)).json();
+  assert.equal(pr.progress_images, 1); assert.equal(pr.progress_clips, 0);
+  ok("進度照實際收到的檔案算，不採信回報數字");
+  await put(1); await put(2);
+  const comp = await (await worker.fetch(jsonReq(`/muse/jobs/${o2.job_id}/complete`,
+    { lease_token: c.lease_token }, { Authorization: "Bearer agent-test" }), envX)).json();
+  assert.equal(comp.status, "rendering");
+  ok("管理員任務交件後自動渲染");
+  globalThis.__runs = [{ created_at: comp.render_trigger_time, status: "completed", conclusion: "success" }];
+  try {
+    Date.now = () => realNow() + 5 * 60 * 1000;
+    await worker.scheduled({ scheduledTime: Date.now() + 60 * 1000 }, envX, ctx);
+    await new Promise((r) => setTimeout(r, 20));
+  } finally { Date.now = realNow; globalThis.__runs = []; }
+  assert.equal((await statusX(o2.job_id, o2.job_token)).status, "done");
+  ok("GitHub 渲染跑完後任務標記 done");
 }
 
 console.log(`\n全部通過：${passed} 項`);

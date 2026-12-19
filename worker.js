@@ -113,6 +113,9 @@ function parseGeminiJSON(text) {
 const MUSE_QUEUE_MAX = 3;
 const MUSE_LEASE_MS = 20 * 60 * 1000;
 const MUSE_QUEUE_TIMEOUT_MS = 20 * 60 * 1000;
+const MUSE_OWNER_QUEUE_TIMEOUT_MS = 45 * 60 * 1000; // 管理員任務多等一點，吃掉學妹排程空檔
+const MUSE_RENDER_DONE_CHECK_MS = 3 * 60 * 1000;      // 渲染觸發 3 分鐘後才去查 GitHub 結果
+const MUSE_RENDER_GIVEUP_MS = 40 * 60 * 1000;        // 40 分鐘還查不到就直接標完成，避免一直佔「進行中」名額
 const MUSE_MAX_ATTEMPTS = 2;
 const MUSE_OWNER_MARK = "owner"; // 管理者任務的 ip_hash 標記（領任務時排最前）
 const MUSE_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
@@ -356,7 +359,17 @@ async function handleMuse(request, env, url) {
     const row = await env.DB.prepare(
       "SELECT COUNT(*) AS n FROM muse_jobs WHERE status = 'queued'"
     ).first();
-    return jsonRes({ pending: row?.n ?? 0 }, 200, { "Cache-Control": "max-age=30" });
+    // 學妹 hook 查詢時記下時間（網頁用 ?view=1 查，不算學妹上線）；30 秒內最多寫一次
+    let agentSeen = null;
+    try {
+      if (!url.searchParams.has("view")) {
+        const t = Date.now();
+        await env.DB.prepare("UPDATE muse_meta SET v = ? WHERE k = 'agent_seen' AND v < ?").bind(t, t - 30000).run();
+      }
+      const seen = await env.DB.prepare("SELECT v FROM muse_meta WHERE k = 'agent_seen'").first();
+      agentSeen = seen?.v || null;
+    } catch (e) { /* muse_meta 不存在時忽略 */ }
+    return jsonRes({ pending: row?.n ?? 0, agent_seen: agentSeen }, 200, { "Cache-Control": "max-age=30" });
   }
 
   if (!env.DB || !env.ASSETS) return jsonRes({ error: "muse queue not configured (DB/ASSETS binding missing)" }, 503);
@@ -429,7 +442,7 @@ async function handleMuse(request, env, url) {
          auto_render, progress_images, progress_clips, attempts, ip_hash, created_at, updated_at)
        VALUES (?, ?, 'queued', ?, ?, ?, ?, 0, 0, 0, ?, ?, ?)`
     ).bind(id, await sha256Hex(jobToken), v.category, JSON.stringify(v.segments),
-           v.duration, v.autoRender ? 1 : 0, ipHash, now, now).run();
+           v.duration, (v.autoRender || isOwner) ? 1 : 0, ipHash, now, now).run();
 
     return jsonRes({
       job_id: id,
@@ -585,8 +598,11 @@ async function handleMuse(request, env, url) {
     const now = Date.now();
 
     if (action === "progress") {
-      const pi = Math.max(0, Math.min(total, Number(body.progress_images ?? job.progress_images) || 0));
-      const pc = Math.max(0, Math.min(total, Number(body.progress_clips ?? job.progress_clips) || 0));
+      // 進度以實際收到的檔案為準，不採信回報數字（12/19 學妹回報少算一段）
+      const got = await listMuseAssets(env, id);
+      const keys = [...got.keys()];
+      const pi = Math.min(total, keys.filter((k) => k.endsWith(":image")).length);
+      const pc = Math.min(total, keys.filter((k) => k.endsWith(":clip")).length);
       await env.DB.prepare(
         `UPDATE muse_jobs SET status = 'generating', progress_images = ?, progress_clips = ?,
            lease_expires = ?, updated_at = ? WHERE id = ?`
@@ -679,18 +695,46 @@ async function cleanupOldUserPhotos(env, now = Date.now()) {
   return deleted;
 }
 
+async function markRenderedJobs(env, now) {
+  const rows = await env.DB.prepare(
+    "SELECT id, render_trigger_time, updated_at FROM muse_jobs WHERE status = 'rendering' AND render_trigger_time IS NOT NULL AND updated_at < ?"
+  ).bind(now - MUSE_RENDER_DONE_CHECK_MS).all();
+  const jobs = rows.results || [];
+  if (!jobs.length) return;
+  let runs = [];
+  if (env.GITHUB_PAT) {
+    const since = new Date(Math.min(...jobs.map((j) => Date.parse(j.render_trigger_time))) - 60000).toISOString();
+    const res = await fetch(
+      `https://api.github.com/repos/${REPO}/actions/workflows/${WORKFLOW}/runs?event=workflow_dispatch&per_page=30&created=>=${since}`,
+      { headers: ghHeaders(env) });
+    if (res.ok) runs = (await res.json()).workflow_runs || [];
+  }
+  for (const j of jobs) {
+    const t = Date.parse(j.render_trigger_time);
+    const run = runs.find((r) => Math.abs(Date.parse(r.created_at) - t) < 90000 && r.status === "completed");
+    const giveUp = now - t > MUSE_RENDER_GIVEUP_MS;
+    if (!run && !giveUp) continue;
+    const status = run && run.conclusion !== "success" ? "failed" : "done";
+    await env.DB.prepare("UPDATE muse_jobs SET status = ?, updated_at = ? WHERE id = ? AND status = 'rendering'")
+      .bind(status, now, j.id).run();
+  }
+}
+
 async function museScheduled(env) {
   if (!env.DB || !env.ASSETS) return;
   const now = Date.now();
 
   // 排隊逾時 → 降級渲染（全部段落從 FLUX 層開始）
   const staleQueued = await env.DB.prepare(
-    "SELECT * FROM muse_jobs WHERE status = 'queued' AND created_at < ?"
-  ).bind(now - MUSE_QUEUE_TIMEOUT_MS).all();
+    "SELECT * FROM muse_jobs WHERE status = 'queued' AND created_at < ? AND (ip_hash != 'owner' OR created_at < ?)"
+  ).bind(now - MUSE_QUEUE_TIMEOUT_MS, now - MUSE_OWNER_QUEUE_TIMEOUT_MS).all();
   for (const job of staleQueued.results || []) {
     try { await triggerMuseRender(env, job, { fallbackReason: "queue_timeout" }); }
     catch (e) { console.error("muse fallback failed", job.id, e.message); }
   }
+
+  // 渲染中 → 查 GitHub Actions 結果，標記完成（不然一直佔「進行中」名額）
+  try { await markRenderedJobs(env, now); } catch (e) { console.error("mark rendered failed", e.message); }
 
   // lease 逾時 → 回佇列或降級
   const staleLeases = await env.DB.prepare(
