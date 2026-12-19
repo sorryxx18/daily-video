@@ -111,6 +111,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           CF_AI_TOKEN: ${{ secrets.CF_AI_TOKEN }}
           CF_AI_ACCOUNT: ${{ secrets.CF_AI_ACCOUNT }}
+          CF_AI_ACCOUNT_BACKUP: ${{ secrets.CF_AI_ACCOUNT_BACKUP }}
         run: python scripts/render.py
 
       - name: Rename video

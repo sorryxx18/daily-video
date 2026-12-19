@@ -65,6 +65,36 @@ GEMINI_MODELS_LITE = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
 CHAT_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct"  # text + vision, on the Daily Video account
 
 
+# Workers AI 帳號輪替：主帳號（Daily Video）當日免費額度用完（錯誤碼 4006／429）就改用備援帳號（FB SEARCH），
+# 之後同一次渲染直接用備援，不再浪費請求。同一把 CF_AI_TOKEN 兩個帳號都能用。
+_CF_ACCOUNT_IDX = [0]
+
+
+def cf_ai_accounts() -> list:
+    return [a for a in (os.environ.get("CF_AI_ACCOUNT"), os.environ.get("CF_AI_ACCOUNT_BACKUP")) if a]
+
+
+def cf_ai_post(model: str, **kwargs):
+    """POST 到 Workers AI，額度用完自動換帳號。回傳 (json, 錯誤)；token/帳號缺就回 (None, 原因)。"""
+    import requests
+    token, accounts = os.environ.get("CF_AI_TOKEN"), cf_ai_accounts()
+    if not token or not accounts:
+        return None, "缺 CF_AI_TOKEN/CF_AI_ACCOUNT"
+    d = None
+    while _CF_ACCOUNT_IDX[0] < len(accounts):
+        acct = accounts[_CF_ACCOUNT_IDX[0]]
+        r = requests.post(f"https://api.cloudflare.com/client/v4/accounts/{acct}/ai/run/{model}",
+                          headers={"Authorization": f"Bearer {token}"}, timeout=120, **kwargs)
+        d = r.json()
+        codes = {e.get("code") for e in (d.get("errors") or [])}
+        if d.get("success") or not (codes & {4006} or r.status_code == 429):
+            return d, None
+        if _CF_ACCOUNT_IDX[0] + 1 < len(accounts):
+            print(f"          ↪ Workers AI 帳號 {_CF_ACCOUNT_IDX[0] + 1} 今日額度用完，改用備援帳號")
+        _CF_ACCOUNT_IDX[0] += 1
+    return d, "所有 Workers AI 帳號今日額度都用完"
+
+
 def ai_json(text: str, image_path: str | None = None) -> dict | None:
     """Ask Workers AI for a JSON answer; returns None (and logs why) on failure."""
     import base64, re, requests
@@ -93,7 +123,7 @@ def ai_json(text: str, image_path: str | None = None) -> dict | None:
             except Exception as e:
                 print(f"          ⚠️ Gemini {gm} 例外：{e!r}")
         print("          ↪ 改用 Workers AI")
-    if not token or not account:
+    if not token or not cf_ai_accounts():
         print("          ⚠️ 缺 CF_AI_TOKEN/CF_AI_ACCOUNT，略過嚴格圖指令／檢查")
         return None
     content: list = [{"type": "text", "text": text}]
@@ -101,14 +131,10 @@ def ai_json(text: str, image_path: str | None = None) -> dict | None:
         b64 = base64.b64encode(open(image_path, "rb").read()).decode()
         content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
     try:
-        r = requests.post(
-            f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{CHAT_MODEL}",
-            headers={"Authorization": f"Bearer {token}"},
-            json={"messages": [{"role": "user", "content": content}], "max_tokens": 700, "temperature": 0.3},
-            timeout=120)
-        d = r.json()
-        if not d.get("success"):
-            print(f"          ⚠️ Workers AI 文字模型失敗：{d.get('errors')}")
+        d, why = cf_ai_post(CHAT_MODEL, json={"messages": [{"role": "user", "content": content}],
+                                              "max_tokens": 700, "temperature": 0.3})
+        if not d or not d.get("success"):
+            print(f"          ⚠️ Workers AI 文字模型失敗：{why or (d or {}).get('errors')}")
             return None
         res = d.get("result") or {}
         out = res.get("response") if isinstance(res.get("response"), str) else \
@@ -171,22 +197,19 @@ def check_image(raw_path: str, text: str, checks: list[str]) -> tuple[bool, list
 
 def flux_image(prompt: str, raw_path: str) -> bool:
     import base64, requests
-    token, account = os.environ.get("CF_AI_TOKEN"), os.environ.get("CF_AI_ACCOUNT")
-    if not token or not account:
+    if not os.environ.get("CF_AI_TOKEN") or not cf_ai_accounts():
         print("          ⚠️ 缺 CF_AI_TOKEN/CF_AI_ACCOUNT")
         return False
     try:
         # FLUX.2 klein 4b: follows spatial instructions far better than schnell, ~104 neurons per 1024px image
-        r = requests.post(
-            f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/@cf/black-forest-labs/flux-2-klein-4b",
-            headers={"Authorization": f"Bearer {token}"},
+        d, why = cf_ai_post(
+            "@cf/black-forest-labs/flux-2-klein-4b",
             files={"prompt": (None, f"{prompt}, {AI_STYLE}"), "width": (None, "1024"), "height": (None, "1024"),
                    **({"input_image_0": ("rhino.jpg", RHINO_REF.read_bytes(), "image/jpeg")} if RHINO_REF.exists() else {})},
-            timeout=120)
-        d = r.json()
-        img = (d.get("result") or {}).get("image")
-        if not d.get("success") or not img:
-            print(f"          ⚠️ AI 生圖失敗：{d.get('errors')}")
+        )
+        img = ((d or {}).get("result") or {}).get("image")
+        if not d or not d.get("success") or not img:
+            print(f"          ⚠️ AI 生圖失敗：{why or (d or {}).get('errors')}")
             return False
         with open(raw_path, "wb") as f:
             f.write(base64.b64decode(img))
